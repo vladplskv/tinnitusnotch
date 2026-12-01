@@ -220,6 +220,7 @@ export function Fader(props: FaderProps) {
   let lastTouchRaw = Number.NaN;
   let applyingTouchValue = false;
   let interactionStartRaw: number | null = null;
+  let activePointerId: number | null = null;
   let disposed = false;
   let clearPointerEnd: (() => void) | null = null;
   let touchPointer: {
@@ -227,36 +228,48 @@ export function Fader(props: FaderProps) {
     readonly startX: number;
     readonly startY: number;
     readonly startRaw: number;
+    readonly offset: number;
   } | null = null;
 
   const stopWatchingPointerEnd = () => {
     clearPointerEnd?.();
     clearPointerEnd = null;
+    activePointerId = null;
   };
 
-  const endInteraction = () => {
-    stopWatchingPointerEnd();
+  const endInteraction = (expected: 'pointer' | 'step-key') => {
     if (disposed) return;
+    const reason = activeReason();
+    if (expected === 'step-key' && reason !== 'step-key') return;
+    if (expected === 'pointer' && reason === 'step-key') return;
+    stopWatchingPointerEnd();
     const raw = activeRaw();
     if (raw === null) return;
     const start = interactionStartRaw;
     interactionStartRaw = null;
     setActiveRaw(null);
     setActiveReason(null);
-    if (start !== null && raw === start) {
-      props.onCancel?.();
+    if (start !== null && raw === start && props.onCancel) {
+      props.onCancel();
     } else {
       props.onCommit(toUnit(raw));
     }
   };
 
   const scheduleKeyEnd = () => {
-    queueMicrotask(endInteraction);
+    if (activeReason() !== 'step-key') return;
+    queueMicrotask(() => endInteraction('step-key'));
   };
 
-  const watchPointerEnd = () => {
+  const watchPointerEnd = (pointerId: number | null) => {
+    if (pointerId !== null) activePointerId = pointerId;
     if (clearPointerEnd || typeof window === 'undefined') return;
-    const handleEnd = () => endInteraction();
+    const handleEnd = (event: PointerEvent) => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) {
+        return;
+      }
+      endInteraction('pointer');
+    };
     window.addEventListener('pointerup', handleEnd);
     window.addEventListener('pointercancel', handleEnd);
     clearPointerEnd = () => {
@@ -298,15 +311,18 @@ export function Fader(props: FaderProps) {
     );
   };
 
+  const touchRawAt = (clientX: number, offset: number) =>
+    Math.min(resolution(), Math.max(0, rawAt(clientX) - offset));
+
   const finishTouch = (event: PointerEvent, commit: boolean) => {
     if (!touchPointer || touchPointer.id !== event.pointerId) return;
-    const { startRaw } = touchPointer;
+    const { startRaw, offset } = touchPointer;
     touchPointer = null;
     if (!touchDragging()) return;
     setTouchDragging(false);
-    const raw = rawAt(event.clientX);
-    if (raw === startRaw) {
-      props.onCancel?.();
+    const raw = touchRawAt(event.clientX, offset);
+    if (raw === startRaw && props.onCancel) {
+      props.onCancel();
       return;
     }
     if (raw !== lastTouchRaw) {
@@ -360,7 +376,13 @@ export function Fader(props: FaderProps) {
               : raw;
           setActiveRaw(nextRaw);
           setActiveReason(details.reason);
-          if (details.reason !== 'step-key') watchPointerEnd();
+          if (details.reason !== 'step-key') {
+            watchPointerEnd(
+              details.event instanceof PointerEvent
+                ? details.event.pointerId
+                : null,
+            );
+          }
         }
         // Controlled sliders sync props asynchronously; commit single-shot adjustments and agent calls here.
         if (
@@ -379,27 +401,6 @@ export function Fader(props: FaderProps) {
         props.onCommit(toUnit(raw));
       }}
     >
-      <div class="fw-fader__scale" aria-hidden="true">
-        <For each={props.ticks ?? []}>
-          {tick => (
-            <>
-              <span
-                class="fw-fader__tick"
-                data-major={tick.label ? 'true' : undefined}
-                style={{ '--at': String(tick.at) }}
-              />
-              <Show when={tick.label}>
-                <span
-                  class="fw-fader__label"
-                  style={{ '--at': String(tick.at) }}
-                >
-                  {tick.label}
-                </span>
-              </Show>
-            </>
-          )}
-        </For>
-      </div>
       <SliderControl
         class="fw-fader__control"
         render={controlProps => <div {...controlProps} style={undefined} />}
@@ -418,11 +419,16 @@ export function Fader(props: FaderProps) {
           // Skip immediate press-to-seek on touch so vertical swipes still scroll the page.
           event.preventDefault();
           if (touchPointer) return;
+          const startRaw = currentRaw();
+          const pressedThumb =
+            event.target instanceof Element &&
+            event.target.closest('[data-slot="slider-thumb"]') !== null;
           touchPointer = {
             id: event.pointerId,
             startX: event.clientX,
             startY: event.clientY,
-            startRaw: currentRaw(),
+            startRaw,
+            offset: pressedThumb ? rawAt(event.clientX) - startRaw : 0,
           };
           lastTouchRaw = Number.NaN;
         }}
@@ -439,7 +445,7 @@ export function Fader(props: FaderProps) {
             setTouchDragging(true);
           }
           event.preventDefault();
-          const raw = rawAt(event.clientX);
+          const raw = touchRawAt(event.clientX, touchPointer.offset);
           if (raw !== lastTouchRaw) {
             lastTouchRaw = raw;
             applyTouchValue(raw);
@@ -448,6 +454,27 @@ export function Fader(props: FaderProps) {
         onPointerUp={event => finishTouch(event, true)}
         onPointerCancel={event => finishTouch(event, true)}
       >
+        <div class="fw-fader__scale" aria-hidden="true">
+          <For each={props.ticks ?? []}>
+            {tick => (
+              <>
+                <span
+                  class="fw-fader__tick"
+                  data-major={tick.label ? 'true' : undefined}
+                  style={{ '--at': String(tick.at) }}
+                />
+                <Show when={tick.label}>
+                  <span
+                    class="fw-fader__label"
+                    style={{ '--at': String(tick.at) }}
+                  >
+                    {tick.label}
+                  </span>
+                </Show>
+              </>
+            )}
+          </For>
+        </div>
         <SliderTrack
           class="fw-fader__track"
           ref={element => {

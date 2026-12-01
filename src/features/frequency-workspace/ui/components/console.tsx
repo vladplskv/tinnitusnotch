@@ -266,7 +266,6 @@ function NotchWidthField(props: {
           updateSteppedQ(null);
           props.onChange(nextQ);
         }}
-        onCancel={() => updateSteppedQ(null)}
       />
       <p class="fw-module-hint">
         Ширину можно тянуть и прямо на графике, за белые края выреза.

@@ -897,10 +897,10 @@ body {
 .fw-fader {
   --cap-w: 2.25rem;
   --cap-h: 2.75rem;
+  --scale-h: 1.125rem;
   position: relative;
   display: grid;
   min-width: 0;
-  padding-top: 1.125rem;
   cursor: pointer;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
@@ -913,17 +913,16 @@ body {
 
 .fw-fader__scale {
   position: absolute;
-  inset: 0 calc(var(--cap-w) / 2) auto;
-  height: 100%;
+  inset: 0 calc(var(--cap-w) / 2);
   pointer-events: none;
 }
 
 .fw-fader__tick {
   position: absolute;
-  top: 1.125rem;
+  top: var(--scale-h);
   left: calc(var(--at) * 100%);
   width: 1px;
-  height: calc(100% - 1.125rem);
+  height: calc(100% - var(--scale-h));
   background: linear-gradient(
     transparent 0 12%,
     #3a3a37 12% 30%,
@@ -958,15 +957,15 @@ body {
   position: relative;
   display: flex;
   width: 100%;
-  height: var(--cap-h);
-  padding-inline: calc(var(--cap-w) / 2);
+  height: calc(var(--cap-h) + var(--scale-h));
+  padding: var(--scale-h) calc(var(--cap-w) / 2) 0;
   align-items: center;
   touch-action: pan-y;
 }
 
 .fw-fader__control::before {
   position: absolute;
-  top: 50%;
+  top: calc(var(--scale-h) + var(--cap-h) / 2);
   right: 0;
   left: 0;
   height: 8px;

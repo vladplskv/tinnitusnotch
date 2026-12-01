@@ -545,15 +545,14 @@ test.describe('ui-sdk workspace components', () => {
       await page.keyboard.press('Escape');
       await expect(amAlert).toBeHidden();
 
-      const reloadedTrack = page.locator('.fw-freq .fw-fader__track');
-      await reloadedTrack.evaluate(el =>
+      const reloadedThumb = page.locator('.fw-freq .fw-fader__thumb');
+      await reloadedThumb.evaluate(el =>
         el.scrollIntoView({ block: 'center', inline: 'center' }),
       );
-      const trackBox = await reloadedTrack.boundingBox();
-      expect(trackBox).not.toBeNull();
-      const startRaw = Number(await reloadedSlider.inputValue());
-      const touchBackY = trackBox!.y + trackBox!.height / 2;
-      const touchStartX = trackBox!.x + (trackBox!.width * startRaw) / 1000;
+      const thumbBox = await reloadedThumb.boundingBox();
+      expect(thumbBox).not.toBeNull();
+      const touchBackY = thumbBox!.y + thumbBox!.height / 2;
+      const touchStartX = thumbBox!.x + thumbBox!.width / 2 + 8;
       const touchAwayX = touchStartX + 40;
 
       await cdp.send('Input.dispatchTouchEvent', {
@@ -567,7 +566,10 @@ test.describe('ui-sdk workspace components', () => {
           touchPoints: [{ x, y: touchBackY, id: 3 }],
         });
       }
-      await page.waitForTimeout(50);
+      await expect(reloadedSlider).not.toHaveAttribute(
+        'aria-valuetext',
+        '500\u00a0Гц',
+      );
       for (let step = 1; step <= 4; step += 1) {
         const x = touchAwayX + ((touchStartX - touchAwayX) * step) / 4;
         await cdp.send('Input.dispatchTouchEvent', {

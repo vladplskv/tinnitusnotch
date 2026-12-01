@@ -327,37 +327,44 @@ function UnavailablePresetCard(props: {
   readonly entry: WorkspacePresetEntry;
   readonly dispatch: (intent: WorkspaceIntent) => void;
 }) {
-  if (props.entry.kind === 'available') return null;
-
-  const reason = {
-    'unknown-filter': 'Этот звук не поддерживается текущей версией',
-    'newer-version': 'Создан более новой версией приложения',
-    'invalid-data': 'Данные пресета повреждены',
-  }[props.entry.reason];
+  const unavailable = () =>
+    props.entry.kind === 'unavailable' ? props.entry : null;
+  const reason = () => {
+    const entry = unavailable();
+    if (!entry) return '';
+    return {
+      'unknown-filter': 'Этот звук не поддерживается текущей версией',
+      'newer-version': 'Создан более новой версией приложения',
+      'invalid-data': 'Данные пресета повреждены',
+    }[entry.reason];
+  };
 
   return (
-    <article class="fw-preset fw-preset--unavailable" aria-disabled="true">
-      <div class="fw-preset__heading">
-        <strong class="fw-preset__title">{props.entry.name}</strong>
-        <span class="fw-badge fw-badge--todo">недоступен</span>
-      </div>
-      <p class="fw-preset__meta">
-        <span>{reason}. Исходные данные сохранены.</span>
-      </p>
-      <div class="fw-button-row">
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          class="fw-danger-text"
-          onClick={() => {
-            if (props.entry.kind === 'available') return;
-            props.dispatch({ type: 'delete-preset', id: props.entry.id });
-          }}
-        >
-          Удалить
-        </Button>
-      </div>
-    </article>
+    <Show when={unavailable()}>
+      {entry => (
+        <article class="fw-preset fw-preset--unavailable" aria-disabled="true">
+          <div class="fw-preset__heading">
+            <strong class="fw-preset__title">{entry().name}</strong>
+            <span class="fw-badge fw-badge--todo">недоступен</span>
+          </div>
+          <p class="fw-preset__meta">
+            <span>{reason()}. Исходные данные сохранены.</span>
+          </p>
+          <div class="fw-button-row">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              class="fw-danger-text"
+              onClick={() => {
+                props.dispatch({ type: 'delete-preset', id: entry().id });
+              }}
+            >
+              Удалить
+            </Button>
+          </div>
+        </article>
+      )}
+    </Show>
   );
 }
