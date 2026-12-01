@@ -708,6 +708,16 @@ test.describe('ui-sdk workspace components', () => {
         'aria-valuetext',
         '21\u00a0Гц',
       );
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+            return raw
+              ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+              : null;
+          }),
+        )
+        .toBe(21);
       if (await amAlert.isVisible()) {
         await page.keyboard.press('Escape');
         await expect(amAlert).toBeHidden();

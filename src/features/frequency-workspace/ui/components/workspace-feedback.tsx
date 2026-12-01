@@ -136,6 +136,7 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
   };
 
   const isDestructive = (confirmation: PendingWorkspaceConfirmation) =>
+    confirmation.kind === 'storage-conflict' ||
     confirmation.kind === 'reset-local-data' ||
     confirmation.kind === 'delete-preset' ||
     confirmation.kind === 'discard-preset-edits';
@@ -217,12 +218,14 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
                 <div class="fw-button-row">
                   <AlertDialogClose
                     value="load-external"
+                    data-agent-confirm="Отбрасывает несохранённые изменения в этой вкладке и загружает версию из другой"
                     render={closeProps => (
                       <Button {...closeProps}>Взять из другой вкладки</Button>
                     )}
                   />
                   <AlertDialogClose
                     value="overwrite-local"
+                    data-agent-confirm="Перезаписывает настройки, сохранённые в другой вкладке"
                     render={closeProps => (
                       <Button {...closeProps} variant="outline">
                         Оставить эти

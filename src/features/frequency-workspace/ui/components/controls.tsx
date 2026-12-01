@@ -378,6 +378,9 @@ export function Fader(props: FaderProps) {
           details.cancel();
           return;
         }
+        if (!applyingTouchValue && !touchDragging()) {
+          touchPointer = null;
+        }
         const prev = controller.getValue() ?? displayedRaw();
         const unit = toUnit(raw);
         buzzDetent(unit);
