@@ -391,6 +391,42 @@ test.describe('ui-sdk workspace components', () => {
     await expect(
       collidedDialog.getByLabel('Название пресета «Вечер»'),
     ).toBeVisible();
+    await collidedDialog.getByRole('button', { name: 'Закрыть' }).click();
+    await expect(collidedDialog).toBeHidden();
+
+    const otherTab = await page.context().newPage();
+    try {
+      await otherTab.goto('/');
+
+      const soundGroup = page.getByRole('radiogroup', { name: 'Звук терапии' });
+      const whiteNoiseRadio = soundGroup.getByRole('radio', {
+        name: /Белый шум/,
+      });
+      await whiteNoiseRadio.focus();
+      await page.keyboard.press('ArrowDown');
+      const amAlert = page.getByRole('alertdialog', {
+        name: 'Подтвердите рабочую полосу',
+      });
+      await expect(amAlert).toBeVisible();
+
+      await otherTab.evaluate(() => {
+        const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+        if (!raw) throw new Error('Expected persisted workspace document');
+        const doc = JSON.parse(raw);
+        doc.revision = (doc.revision ?? 0) + 1;
+        doc.session.tinnitusMatch.frequencyHz = 6_000;
+        localStorage.setItem('tinnitusnotch.workspace.v1', JSON.stringify(doc));
+      });
+      const conflictAlert = page.getByRole('alertdialog', {
+        name: 'Настройки изменились в другой вкладке',
+      });
+      await expect(conflictAlert).toBeVisible();
+      await expect(
+        conflictAlert.getByRole('button', { name: 'Отмена' }),
+      ).toBeFocused();
+    } finally {
+      await otherTab.close();
+    }
 
     expect(errors).toEqual([]);
   });
@@ -722,6 +758,50 @@ test.describe('ui-sdk workspace components', () => {
         await page.keyboard.press('Escape');
         await expect(amAlert).toBeHidden();
       }
+
+      const touchFirstThumbBox = await reloadedThumb.boundingBox();
+      expect(touchFirstThumbBox).not.toBeNull();
+      const touchFirstX = touchFirstThumbBox!.x + touchFirstThumbBox!.width / 2;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: touchFirstX, y: touchBackY, id: 7 }],
+      });
+      await reloadedSlider.focus();
+      await page.keyboard.press('End');
+      await expect(reloadedSlider).toHaveValue('1000');
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+            return raw
+              ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+              : null;
+          }),
+        )
+        .toBe(22_000);
+      if (await amAlert.isVisible()) {
+        await page.keyboard.press('Escape');
+        await expect(amAlert).toBeHidden();
+      }
+      for (let step = 1; step <= 4; step += 1) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: touchFirstX + step * 20, y: touchBackY, id: 7 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await expect(reloadedSlider).toHaveValue('1000');
+      expect(
+        await page.evaluate(() => {
+          const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+          return raw
+            ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+            : null;
+        }),
+      ).toBe(22_000);
 
       await page.getByRole('button', { name: 'Пресеты' }).click();
       const dialog = page.getByRole('dialog', { name: 'Пресеты' });

@@ -472,6 +472,10 @@ export function Fader(props: FaderProps) {
             return;
           }
           if (!touchDragging()) {
+            if (currentRaw() !== touchPointer.startRaw) {
+              touchPointer = null;
+              return;
+            }
             const deltaX = Math.abs(event.clientX - touchPointer.startX);
             const deltaY = Math.abs(event.clientY - touchPointer.startY);
             if (deltaX <= 8 || deltaX <= deltaY) return;
