@@ -5,7 +5,15 @@ import type {
 } from '../../index';
 import { formatHz, formatHzShort } from '../format';
 import { Button } from '@/components/ui/button';
-import { Show, type ParentProps } from 'solid-js';
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from '@ui-sdk/solid/alert-dialog';
+import { Show } from 'solid-js';
 
 interface RecoveryPanelProps {
   readonly persistence: WorkspacePersistenceSnapshot;
@@ -55,203 +63,245 @@ export function RecoveryPanel(props: RecoveryPanelProps) {
   );
 }
 
-type ModalDialogProps = ParentProps<{
-  readonly labelledBy: string;
-  readonly class?: string;
-  readonly onCancel: () => void;
-}>;
-
-/** Native modal dialog: top layer, focus containment and Escape for free. */
-export function ModalDialog(props: ModalDialogProps) {
-  return (
-    <dialog
-      class={`fw-dialog ${props.class ?? ''}`}
-      aria-labelledby={props.labelledBy}
-      ref={element => {
-        queueMicrotask(() => {
-          if (element.isConnected && !element.open) element.showModal();
-        });
-      }}
-      onCancel={event => {
-        event.preventDefault();
-        props.onCancel();
-      }}
-      onClick={event => {
-        if (event.target === event.currentTarget) props.onCancel();
-      }}
-    >
-      <div class="fw-dialog__body">{props.children}</div>
-    </dialog>
-  );
-}
-
 interface ConfirmationPanelProps {
-  readonly confirmation: PendingWorkspaceConfirmation;
+  readonly confirmation: PendingWorkspaceConfirmation | null;
   readonly dispatch: (intent: WorkspaceIntent) => void;
 }
 
 export function ConfirmationPanel(props: ConfirmationPanelProps) {
-  const cancel = () =>
+  const handleClose = (returnValue: unknown) => {
+    const confirmation = props.confirmation;
+    if (!confirmation) return;
+
+    if (confirmation.kind === 'am-projection' && returnValue === 'confirm') {
+      props.dispatch({
+        type: 'confirm-am-projection',
+        confirmationId: confirmation.id,
+        originRevision: confirmation.originRevision,
+      });
+      return;
+    }
+
+    if (
+      confirmation.kind === 'storage-conflict' &&
+      (returnValue === 'load-external' || returnValue === 'overwrite-local')
+    ) {
+      props.dispatch({
+        type: 'resolve-storage-conflict',
+        confirmationId: confirmation.id,
+        originRevision: confirmation.originRevision,
+        resolution: returnValue,
+      });
+      return;
+    }
+
+    if (confirmation.kind === 'reset-local-data' && returnValue === 'confirm') {
+      props.dispatch({
+        type: 'confirm-reset-local-data',
+        confirmationId: confirmation.id,
+        originRevision: confirmation.originRevision,
+      });
+      return;
+    }
+
+    if (confirmation.kind === 'delete-preset' && returnValue === 'confirm') {
+      props.dispatch({
+        type: 'confirm-delete-preset',
+        confirmationId: confirmation.id,
+        originRevision: confirmation.originRevision,
+      });
+      return;
+    }
+
+    if (
+      confirmation.kind === 'discard-preset-edits' &&
+      returnValue === 'confirm'
+    ) {
+      props.dispatch({
+        type: 'confirm-discard-preset-edits',
+        confirmationId: confirmation.id,
+        originRevision: confirmation.originRevision,
+      });
+      return;
+    }
+
     props.dispatch({
       type: 'cancel-confirmation',
-      confirmationId: props.confirmation.id,
+      confirmationId: confirmation.id,
     });
+  };
 
   return (
-    <ModalDialog labelledBy="confirmation-heading" onCancel={cancel}>
-      <Show when={props.confirmation.kind === 'am-projection'}>
-        <h2 id="confirmation-heading">Подтвердите рабочую полосу</h2>
-        <p>
-          Ваша частота{' '}
-          <strong>
-            {'exactFrequencyHz' in props.confirmation &&
-              formatHz(props.confirmation.exactFrequencyHz)}
-          </strong>{' '}
-          остаётся без изменений. АМ-терапия будет работать с октавой вокруг
-          ближайшей поддерживаемой частоты{' '}
-          <strong>
-            {'projectedFrequencyHz' in props.confirmation &&
-              formatHzShort(props.confirmation.projectedFrequencyHz)}
-          </strong>
-          . Если терапия уже идёт, полоса сменится плавно.
-        </p>
-        <div class="fw-button-row">
-          <Button
-            type="button"
-            onClick={() => {
-              if (props.confirmation.kind !== 'am-projection') return;
-              props.dispatch({
-                type: 'confirm-am-projection',
-                confirmationId: props.confirmation.id,
-                originRevision: props.confirmation.originRevision,
-              });
-            }}
-          >
-            Подтвердить
-          </Button>
-          <CancelButton onClick={cancel} />
-        </div>
-      </Show>
+    <Show when={props.confirmation}>
+      {confirmation => (
+        <AlertDialog
+          open
+          onOpenChange={(open, details) => {
+            if (!open) handleClose(details.returnValue);
+          }}
+        >
+          <AlertDialogBackdrop class="fw-dialog-backdrop" />
+          <AlertDialogContent class="fw-dialog">
+            <div class="fw-dialog__body">
+              <Show
+                when={
+                  confirmation().kind === 'am-projection'
+                    ? (confirmation() as Extract<
+                        PendingWorkspaceConfirmation,
+                        { kind: 'am-projection' }
+                      >)
+                    : null
+                }
+              >
+                {amConfirmation => (
+                  <>
+                    <AlertDialogTitle>
+                      Подтвердите рабочую полосу
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Ваша частота{' '}
+                      <strong>
+                        {formatHz(amConfirmation().exactFrequencyHz)}
+                      </strong>{' '}
+                      остаётся без изменений. АМ-терапия будет работать с
+                      октавой вокруг ближайшей поддерживаемой частоты{' '}
+                      <strong>
+                        {formatHzShort(amConfirmation().projectedFrequencyHz)}
+                      </strong>
+                      . Если терапия уже идёт, полоса сменится плавно.
+                    </AlertDialogDescription>
+                    <div class="fw-button-row">
+                      <AlertDialogClose
+                        value="confirm"
+                        render={closeProps => (
+                          <Button {...closeProps}>Подтвердить</Button>
+                        )}
+                      />
+                      <CancelButton />
+                    </div>
+                  </>
+                )}
+              </Show>
 
-      <Show when={props.confirmation.kind === 'storage-conflict'}>
-        <h2 id="confirmation-heading">Настройки изменились в другой вкладке</h2>
-        <p>
-          Выберите, какую версию оставить. Пока вы не выберете, звук не
-          запустится.
-        </p>
-        <div class="fw-button-row">
-          <Button
-            type="button"
-            onClick={() => resolveConflict(props, 'load-external')}
-          >
-            Взять из другой вкладки
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => resolveConflict(props, 'overwrite-local')}
-          >
-            Оставить эти
-          </Button>
-          <CancelButton onClick={cancel} />
-        </div>
-      </Show>
+              <Show when={confirmation().kind === 'storage-conflict'}>
+                <AlertDialogTitle>
+                  Настройки изменились в другой вкладке
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Выберите, какую версию оставить. Пока вы не выберете, звук не
+                  запустится.
+                </AlertDialogDescription>
+                <div class="fw-button-row">
+                  <AlertDialogClose
+                    value="load-external"
+                    render={closeProps => (
+                      <Button {...closeProps}>Взять из другой вкладки</Button>
+                    )}
+                  />
+                  <AlertDialogClose
+                    value="overwrite-local"
+                    render={closeProps => (
+                      <Button {...closeProps} variant="outline">
+                        Оставить эти
+                      </Button>
+                    )}
+                  />
+                  <CancelButton />
+                </div>
+              </Show>
 
-      <Show when={props.confirmation.kind === 'reset-local-data'}>
-        <h2 id="confirmation-heading">Удалить все сохранённые настройки?</h2>
-        <p>
-          Сессия и все пресеты в этом браузере будут удалены без возможности
-          восстановить. Если данные нужны, сначала скачайте копию.
-        </p>
-        <div class="fw-button-row">
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={() => {
-              if (props.confirmation.kind !== 'reset-local-data') return;
-              props.dispatch({
-                type: 'confirm-reset-local-data',
-                confirmationId: props.confirmation.id,
-                originRevision: props.confirmation.originRevision,
-              });
-            }}
-          >
-            Удалить всё
-          </Button>
-          <CancelButton onClick={cancel} />
-        </div>
-      </Show>
+              <Show when={confirmation().kind === 'reset-local-data'}>
+                <AlertDialogTitle>
+                  Удалить все сохранённые настройки?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Сессия и все пресеты в этом браузере будут удалены без
+                  возможности восстановить. Если данные нужны, сначала скачайте
+                  копию.
+                </AlertDialogDescription>
+                <div class="fw-button-row">
+                  <AlertDialogClose
+                    value="confirm"
+                    data-agent-confirm="Удаляет сессию и все сохранённые пресеты в этом браузере"
+                    render={closeProps => (
+                      <Button {...closeProps} variant="destructive">
+                        Удалить всё
+                      </Button>
+                    )}
+                  />
+                  <CancelButton />
+                </div>
+              </Show>
 
-      <Show when={props.confirmation.kind === 'delete-preset'}>
-        <h2 id="confirmation-heading">Удалить пресет?</h2>
-        <p>
-          Пресет «
-          {'presetName' in props.confirmation && props.confirmation.presetName}»
-          будет удалён. Вернуть его не получится.
-        </p>
-        <div class="fw-button-row">
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={() => {
-              if (props.confirmation.kind !== 'delete-preset') return;
-              props.dispatch({
-                type: 'confirm-delete-preset',
-                confirmationId: props.confirmation.id,
-                originRevision: props.confirmation.originRevision,
-              });
-            }}
-          >
-            Удалить
-          </Button>
-          <CancelButton onClick={cancel} />
-        </div>
-      </Show>
+              <Show
+                when={
+                  confirmation().kind === 'delete-preset'
+                    ? (confirmation() as Extract<
+                        PendingWorkspaceConfirmation,
+                        { kind: 'delete-preset' }
+                      >)
+                    : null
+                }
+              >
+                {deleteConfirmation => (
+                  <>
+                    <AlertDialogTitle>Удалить пресет?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Пресет «{deleteConfirmation().presetName}» будет удалён.
+                      Вернуть его не получится.
+                    </AlertDialogDescription>
+                    <div class="fw-button-row">
+                      <AlertDialogClose
+                        value="confirm"
+                        data-agent-confirm="Удаляет выбранный пресет без возможности восстановления"
+                        render={closeProps => (
+                          <Button {...closeProps} variant="destructive">
+                            Удалить пресет
+                          </Button>
+                        )}
+                      />
+                      <CancelButton />
+                    </div>
+                  </>
+                )}
+              </Show>
 
-      <Show when={props.confirmation.kind === 'discard-preset-edits'}>
-        <h2 id="confirmation-heading">Отбросить несохранённые изменения?</h2>
-        <p>
-          Вы меняли настройки открытого пресета и не сохранили их. Если
-          продолжить, эти изменения пропадут.
-        </p>
-        <div class="fw-button-row">
-          <Button
-            type="button"
-            onClick={() => {
-              if (props.confirmation.kind !== 'discard-preset-edits') return;
-              props.dispatch({
-                type: 'confirm-discard-preset-edits',
-                confirmationId: props.confirmation.id,
-                originRevision: props.confirmation.originRevision,
-              });
-            }}
-          >
-            Отбросить
-          </Button>
-          <CancelButton onClick={cancel} />
-        </div>
-      </Show>
-    </ModalDialog>
+              <Show when={confirmation().kind === 'discard-preset-edits'}>
+                <AlertDialogTitle>
+                  Отбросить несохранённые изменения?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Вы меняли настройки открытого пресета и не сохранили их. Если
+                  продолжить, эти изменения пропадут.
+                </AlertDialogDescription>
+                <div class="fw-button-row">
+                  <AlertDialogClose
+                    value="confirm"
+                    data-agent-confirm="Отбрасывает несохранённые изменения открытого пресета"
+                    render={closeProps => (
+                      <Button {...closeProps}>Отбросить</Button>
+                    )}
+                  />
+                  <CancelButton />
+                </div>
+              </Show>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </Show>
   );
 }
 
-function CancelButton(props: { readonly onClick: () => void }) {
+function CancelButton() {
   return (
-    <Button type="button" variant="ghost" onClick={() => props.onClick()}>
-      Отмена
-    </Button>
+    <AlertDialogClose
+      value="cancel"
+      render={closeProps => (
+        <Button {...closeProps} variant="ghost">
+          Отмена
+        </Button>
+      )}
+    />
   );
-}
-
-function resolveConflict(
-  props: ConfirmationPanelProps,
-  resolution: 'load-external' | 'overwrite-local',
-) {
-  if (props.confirmation.kind !== 'storage-conflict') return;
-  props.dispatch({
-    type: 'resolve-storage-conflict',
-    confirmationId: props.confirmation.id,
-    originRevision: props.confirmation.originRevision,
-    resolution,
-  });
 }

@@ -5,6 +5,15 @@ import type {
 } from '../../index';
 import { isTherapyPresetNameTaken } from '../../model/preset';
 import { FILTER_COPY, formatHzShort } from '../format';
+import { Button } from '@/components/ui/button';
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from '@ui-sdk/solid/field';
+import { Input } from '@ui-sdk/solid/input';
+import { For, Show, createSignal } from 'solid-js';
 
 type AvailablePreset = Extract<
   WorkspacePresetEntry,
@@ -15,8 +24,6 @@ const availablePresets = (entries: readonly WorkspacePresetEntry[]) =>
   entries.flatMap(entry => (entry.kind === 'available' ? [entry.preset] : []));
 
 const NAME_TAKEN_TEXT = 'Пресет с таким названием уже есть.';
-import { Button } from '@/components/ui/button';
-import { For, Show, createSignal } from 'solid-js';
 
 interface PresetCreateFormProps {
   readonly id: string;
@@ -45,38 +52,38 @@ export function PresetCreateForm(props: PresetCreateFormProps) {
         save();
       }}
     >
-      <label class="fw-label" for={props.id}>
-        Название пресета
-      </label>
-      <div class="fw-preset-create__row">
-        <input
-          id={props.id}
-          class="fw-input"
-          type="text"
-          maxlength="60"
-          placeholder="Например, «Вечер, правое ухо»"
-          value={name()}
-          onInput={event => setName(event.currentTarget.value)}
-        />
-        <Button
-          type="submit"
-          variant="outline"
-          disabled={!props.canSave || !name().trim() || taken()}
-        >
-          Сохранить пресет
-        </Button>
-      </div>
-      <Show when={taken()}>
-        <p class="fw-help" role="status">
-          {NAME_TAKEN_TEXT}
-        </p>
-      </Show>
-      <Show when={!props.canSave}>
-        <p class="fw-help">
-          Сохранить можно, когда выбранный звук готов к запуску и локальное
-          хранилище доступно.
-        </p>
-      </Show>
+      <Field invalid={taken() ? true : undefined}>
+        <FieldLabel class="fw-label">Название нового пресета</FieldLabel>
+        <div class="fw-preset-create__row">
+          <Input
+            id={props.id}
+            class="fw-input"
+            type="text"
+            maxlength={60}
+            placeholder="Например, «Вечер, правое ухо»"
+            value={name()}
+            onValueChange={setName}
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={!props.canSave || !name().trim() || taken()}
+          >
+            Сохранить пресет
+          </Button>
+        </div>
+        <Show when={taken()}>
+          <FieldError match class="fw-help">
+            {NAME_TAKEN_TEXT}
+          </FieldError>
+        </Show>
+        <Show when={!props.canSave}>
+          <FieldDescription class="fw-help">
+            Сохранить можно, когда выбранный звук готов к запуску и локальное
+            хранилище доступно.
+          </FieldDescription>
+        </Show>
+      </Field>
     </form>
   );
 }
@@ -85,7 +92,6 @@ interface PresetListProps {
   readonly presets: readonly WorkspacePresetEntry[];
   readonly dirtyPresetId: string | null;
   readonly loadedPresetId: string | null;
-  /** Save Changes keeps a preset's Therapy Filter; another one needs a new preset. */
   readonly selectedFilterId: TherapyFilterId;
   readonly canSave: boolean;
   readonly canLoad: boolean;
@@ -142,12 +148,10 @@ export function PresetList(props: PresetListProps) {
 
 interface PresetCardProps {
   readonly preset: AvailablePreset;
-  /** Every available preset, to keep a rename off a taken name. */
   readonly presets: readonly AvailablePreset[];
   readonly dirty: boolean;
   readonly loaded: boolean;
   readonly canSave: boolean;
-  /** The current sound differs from the preset's. */
   readonly otherFilter: boolean;
   readonly canLoad: boolean;
   readonly dispatch: (intent: WorkspaceIntent) => void;
@@ -162,38 +166,40 @@ function PresetCard(props: PresetCardProps) {
 
   return (
     <article class="fw-preset" data-loaded={props.loaded ? 'true' : undefined}>
-      <div class="fw-preset__heading">
-        <label class="sr-only" for={`preset-${props.preset.id}-name`}>
-          Название пресета
-        </label>
-        <input
-          id={`preset-${props.preset.id}-name`}
-          class="fw-preset__name"
-          value={name()}
-          maxlength="60"
-          onInput={event => setName(event.currentTarget.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && renamed()) {
-              props.dispatch({
-                type: 'rename-preset',
-                id: props.preset.id,
-                name: name().trim(),
-              });
-            }
-          }}
-        />
-        <Show when={props.dirty}>
-          <span class="fw-badge fw-badge--todo">изменён</span>
+      <Field invalid={taken() ? true : undefined}>
+        <div class="fw-preset__heading">
+          <FieldLabel class="sr-only">
+            Название пресета «{props.preset.name}»
+          </FieldLabel>
+          <Input
+            id={`preset-${props.preset.id}-name`}
+            class="fw-preset__name"
+            value={name()}
+            maxlength={60}
+            onValueChange={setName}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && renamed()) {
+                props.dispatch({
+                  type: 'rename-preset',
+                  id: props.preset.id,
+                  name: name().trim(),
+                });
+              }
+            }}
+          />
+          <Show when={props.dirty}>
+            <span class="fw-badge fw-badge--todo">изменён</span>
+          </Show>
+          <Show when={props.loaded && !props.dirty}>
+            <span class="fw-badge fw-badge--done">открыт</span>
+          </Show>
+        </div>
+        <Show when={taken()}>
+          <FieldError match class="fw-preset__note">
+            {NAME_TAKEN_TEXT}
+          </FieldError>
         </Show>
-        <Show when={props.loaded && !props.dirty}>
-          <span class="fw-badge fw-badge--done">открыт</span>
-        </Show>
-      </div>
-      <Show when={taken()}>
-        <p class="fw-preset__note" role="status">
-          {NAME_TAKEN_TEXT}
-        </p>
-      </Show>
+      </Field>
       <p class="fw-preset__meta">
         <span>{FILTER_COPY[props.preset.filterId].name}</span>
         <span>{formatHzShort(props.preset.tinnitusMatch.frequencyHz)}</span>

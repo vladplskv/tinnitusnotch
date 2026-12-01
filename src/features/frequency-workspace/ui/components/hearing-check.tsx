@@ -15,6 +15,7 @@ import type {
 } from '../../index';
 import { getActiveBandStatus } from '../../playback/dsp/active-band';
 import { formatBandHz, formatHz, formatHzShort } from '../format';
+import { Button } from '@ui-sdk/solid/button';
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { audibilityEntries, groupedDigits, haptic } from './controls';
 
@@ -216,8 +217,7 @@ export function HearingCheckPanel(props: {
                 </Show>{' '}
                 Терапия остановится на время проверки.
               </p>
-              <button
-                type="button"
+              <Button
                 class="fw-key fw-key--ink fw-hear__start"
                 disabled={props.disabled}
                 onClick={() =>
@@ -229,7 +229,7 @@ export function HearingCheckPanel(props: {
                   : check.marked() < check.total()
                     ? 'Продолжить проверку'
                     : 'Пройти заново'}
-              </button>
+              </Button>
             </div>
           }
         >
@@ -251,46 +251,35 @@ export function HearingCheckPanel(props: {
               <small>Гц</small>
             </p>
             <div class="fw-hear__answers">
-              <button
-                type="button"
+              <Button
                 class="fw-key fw-hear__answer"
                 data-answer="audible"
                 onClick={() => check.answer('audible')}
               >
                 Слышу
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
                 class="fw-key fw-hear__answer"
                 data-answer="inaudible"
                 onClick={() => check.answer('inaudible')}
               >
                 Не слышу
-              </button>
+              </Button>
             </div>
             <div class="fw-hear__tools">
-              <button
-                type="button"
-                class="fw-key fw-key--sm"
-                onClick={() => check.replay()}
-              >
+              <Button class="fw-key fw-key--sm" onClick={() => check.replay()}>
                 Ещё раз
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
                 class="fw-key fw-key--sm"
                 disabled={check.index() === 0}
                 onClick={() => check.back()}
               >
                 Назад
-              </button>
-              <button
-                type="button"
-                class="fw-hear__stop"
-                onClick={() => check.finish()}
-              >
+              </Button>
+              <Button class="fw-hear__stop" onClick={() => check.finish()}>
                 Закончить
-              </button>
+              </Button>
             </div>
           </div>
         </Show>
@@ -309,8 +298,7 @@ export function HearingCheckPanel(props: {
           >
             <For each={check.entries()}>
               {(entry, at) => (
-                <button
-                  type="button"
+                <Button
                   class="fw-hear__cell"
                   data-value={entry.value}
                   data-current={check.index() === at() ? 'true' : undefined}
@@ -320,7 +308,7 @@ export function HearingCheckPanel(props: {
                 >
                   <span class="fw-hear__mark" />
                   <span class="fw-hear__label">{shortHz(entry.hz)}</span>
-                </button>
+                </Button>
               )}
             </For>
           </div>
@@ -401,8 +389,7 @@ export function AmBand(props: {
         </small>
       </div>
       <Show when={!state().confirmed}>
-        <button
-          type="button"
+        <Button
           class="fw-key fw-key--sm"
           disabled={props.disabled}
           onClick={() =>
@@ -413,7 +400,7 @@ export function AmBand(props: {
           }
         >
           Подтвердить полосу
-        </button>
+        </Button>
       </Show>
     </div>
   );

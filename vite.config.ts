@@ -13,6 +13,9 @@ export default defineConfig({
     //     src: process.env.UMAMI_SCRIPT_SRC!,
     // })
   ],
+  optimizeDeps: {
+    exclude: ['@ui-sdk/core'],
+  },
   server: {
     port: 3000,
   },

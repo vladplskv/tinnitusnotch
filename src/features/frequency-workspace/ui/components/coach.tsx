@@ -1,10 +1,7 @@
-/*
- * The coach ("Тренер"): one question at a time, from the kind of tinnitus
- * to the therapy sound and, for AM, the hearing check. It writes to the
- * same session as the console.
- */
 import { isCRTinnitusFrequency } from '../../model/cr-neuromodulation';
 import { FILTER_COPY, clampHz, formatHzShort } from '../format';
+import { Button } from '@ui-sdk/solid/button';
+import { Progress } from '@ui-sdk/solid/progress';
 import { For, Show, createSignal } from 'solid-js';
 import { FrequencyVisualization } from './frequency-visualization';
 import { HearingCheckPanel, type HearingCheck } from './hearing-check';
@@ -24,14 +21,12 @@ import {
 export function Coach(
   props: WorkspaceProps & {
     readonly onDone: () => void;
-    /** The console's hearing check, so answers show up there too. */
     readonly check: HearingCheck;
   },
 ) {
   const [step, setStep] = createSignal(0);
   const limiter = createFrequencyControl(props.dispatch);
   const check = () => props.check;
-  /* Questions in order; the hearing check (4) is asked only for AM. */
   const order = () =>
     props.session.selectedFilterId === 'decorrelating-am'
       ? [0, 1, 2, 3, 4, 5]
@@ -43,10 +38,14 @@ export function Coach(
   const hz = () => props.session.tinnitusMatch.frequencyHz;
 
   return (
-    <main class="fw-coach">
-      <div
+    <div class="fw-coach">
+      <Progress
         class="fw-coach__progress"
-        aria-label={`Вопрос ${position() + 1} из ${total()}`}
+        value={position() + 1}
+        min={1}
+        max={total()}
+        aria-label="Прогресс тренера"
+        getValueLabel={(value, details) => `Вопрос ${value} из ${details.max}`}
       >
         <For each={Array.from({ length: total() }, (_, index) => index)}>
           {index => (
@@ -61,7 +60,7 @@ export function Coach(
             />
           )}
         </For>
-      </div>
+      </Progress>
 
       <Show when={step() === 0}>
         <h2 class="fw-coach-question">На что похож ваш шум в ушах?</h2>
@@ -69,8 +68,7 @@ export function Coach(
           От ответа зависит пробный звук, с которым вы будете сравнивать.
         </p>
         <div class="fw-coach-answers">
-          <button
-            type="button"
+          <Button
             class="fw-coach-answer"
             onClick={() => {
               haptic(12);
@@ -80,9 +78,8 @@ export function Coach(
           >
             <strong>Писк или звон</strong>
             <small>чистая высокая нота</small>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             class="fw-coach-answer"
             onClick={() => {
               haptic(12);
@@ -92,7 +89,7 @@ export function Coach(
           >
             <strong>Шипение или гул</strong>
             <small>как помехи в радио</small>
-          </button>
+          </Button>
         </div>
       </Show>
 
@@ -120,13 +117,9 @@ export function Coach(
         </div>
         <Tuner {...props} />
         <Listen {...props} />
-        <button
-          type="button"
-          class="fw-key fw-key--ink fw-coach-next"
-          onClick={next}
-        >
+        <Button class="fw-key fw-key--ink fw-coach-next" onClick={next}>
           Похоже, дальше
-        </button>
+        </Button>
       </Show>
 
       <Show when={step() === 2}>
@@ -136,8 +129,7 @@ export function Coach(
           оставьте самый похожий.
         </p>
         <div class="fw-coach-answers fw-coach-answers--row">
-          <button
-            type="button"
+          <Button
             class="fw-coach-answer"
             onClick={() => {
               haptic(10);
@@ -146,9 +138,8 @@ export function Coach(
           >
             <strong>Октавой ниже</strong>
             <small>{formatHzShort(hz() / 2)}</small>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
             class="fw-coach-answer"
             onClick={() => {
               haptic(10);
@@ -157,16 +148,12 @@ export function Coach(
           >
             <strong>Октавой выше</strong>
             <small>{formatHzShort(hz() * 2)}</small>
-          </button>
+          </Button>
         </div>
         <Listen {...props} />
-        <button
-          type="button"
-          class="fw-key fw-key--ink fw-coach-next"
-          onClick={next}
-        >
+        <Button class="fw-key fw-key--ink fw-coach-next" onClick={next}>
           Оставить {formatHzShort(hz())}
-        </button>
+        </Button>
       </Show>
 
       <Show when={step() === 4}>
@@ -181,8 +168,7 @@ export function Coach(
           masterGain={props.session.masterGain}
           disabled={!props.snapshot.capabilities.canEdit}
         />
-        <button
-          type="button"
+        <Button
           class="fw-key fw-key--ink fw-coach-next"
           onClick={() => {
             check().finish();
@@ -190,7 +176,7 @@ export function Coach(
           }}
         >
           {check().marked() === check().total() ? 'Дальше' : 'Позже'}
-        </button>
+        </Button>
       </Show>
 
       <Show when={step() === 3}>
@@ -198,8 +184,7 @@ export function Coach(
         <div class="fw-coach-answers">
           <For each={props.snapshot.filters}>
             {filter => (
-              <button
-                type="button"
+              <Button
                 class="fw-coach-answer"
                 aria-pressed={
                   props.session.selectedFilterId === filter.id
@@ -217,7 +202,7 @@ export function Coach(
               >
                 <strong>{FILTER_COPY[filter.id].name}</strong>
                 <small>{FILTER_COPY[filter.id].description}</small>
-              </button>
+              </Button>
             )}
           </For>
         </div>
@@ -251,18 +236,16 @@ export function Coach(
           Всё остальное настраивается на пульте, тренер можно пройти заново в
           любой момент.
         </p>
-        <button
-          type="button"
+        <Button
           class="fw-key fw-key--ink fw-coach-next"
           onClick={() => props.onDone()}
         >
           Открыть пульт
-        </button>
+        </Button>
       </Show>
 
       <Show when={step() > 0}>
-        <button
-          type="button"
+        <Button
           class="fw-coach__back"
           onClick={() => {
             check().finish();
@@ -270,9 +253,9 @@ export function Coach(
           }}
         >
           Назад
-        </button>
+        </Button>
       </Show>
-    </main>
+    </div>
   );
 }
 
@@ -287,8 +270,6 @@ function Listen(props: WorkspaceProps) {
   );
 }
 
-/* ---------- Tuner: frequency fader plus step keys ---------- */
-
 function Tuner(props: WorkspaceProps) {
   const limiter = createFrequencyControl(props.dispatch);
   return (
@@ -297,6 +278,7 @@ function Tuner(props: WorkspaceProps) {
         label="Частота шума в ушах"
         value={faderFromHz(displayedFrequency(props))}
         valueText={formatHzShort(displayedFrequency(props))}
+        formatValue={value => formatHzShort(hzFromFader(value))}
         resolution={1_000}
         detents={10}
         ticks={FREQUENCY_TICKS}

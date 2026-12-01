@@ -20,6 +20,7 @@ import {
   formatHzNumber,
   formatHzShort,
 } from '../format';
+import { Toggle } from '@ui-sdk/solid/toggle';
 import { For, Match, Show, Switch } from 'solid-js';
 import { AmBand, HearingCheckPanel, type HearingCheck } from './hearing-check';
 import {
@@ -119,6 +120,7 @@ export function FrequencyModule(props: WorkspaceProps) {
         label="Частота шума в ушах"
         value={faderFromHz(displayedFrequency(props))}
         valueText={formatHzShort(displayedFrequency(props))}
+        formatValue={value => formatHzShort(hzFromFader(value))}
         resolution={1_000}
         detents={10}
         ticks={FREQUENCY_TICKS}
@@ -166,6 +168,7 @@ export function SoundModule(props: WorkspaceProps) {
       <div class="fw-sound-choice">
         <Rocker
           label="Звук терапии"
+          orientation="vertical"
           value={props.session.selectedFilterId}
           disabled={!caps().canEdit}
           options={props.snapshot.filters.map(filter => ({
@@ -229,6 +232,7 @@ function NotchWidthField(props: {
         label="Ширина выреза"
         value={widthFromQ(props.q)}
         valueText={octaveText(props.q)}
+        formatValue={value => octaveText(qFromWidth(value))}
         detents={8}
         ticks={[
           { at: 0, label: 'узкий' },
@@ -349,6 +353,9 @@ export function CRModule(props: WorkspaceProps) {
                 label="Громкость шума относительно тонов"
                 value={faderFromNoiseLevel(cr().noiseLevel)}
                 valueText={`${noiseText(cr().noiseLevel)} относительно тонов`}
+                formatValue={value =>
+                  `${noiseText(Math.max(MIN_CR_NOISE_LEVEL, noiseLevelFromFader(value)))} относительно тонов`
+                }
                 detents={6}
                 ticks={[
                   { at: 0, label: 'тише' },
@@ -449,21 +456,26 @@ export function AmModule(
           <div class="fw-corrections">
             <For each={HEARING_CORRECTIONS}>
               {id => (
-                <button
-                  type="button"
+                <Toggle
                   class="fw-hold fw-correction"
                   data-active={
                     am().hearingCorrection === id ? 'true' : undefined
                   }
                   data-playing={sounding(id) ? 'true' : undefined}
-                  aria-pressed={
-                    am().hearingCorrection === id ? 'true' : 'false'
-                  }
+                  pressed={am().hearingCorrection === id}
                   disabled={!caps().canEdit}
-                  onClick={() => {
+                  onPressedChange={(_pressed, details) => {
                     haptic(12);
-                    if (sounding(id)) {
-                      props.dispatch({ type: 'stop-playback' });
+                    if (am().hearingCorrection === id) {
+                      details.cancel();
+                      if (sounding(id)) {
+                        props.dispatch({ type: 'stop-playback' });
+                      } else {
+                        props.dispatch({
+                          type: 'preview-hearing-correction',
+                          value: id,
+                        });
+                      }
                       return;
                     }
                     props.dispatch({
@@ -494,7 +506,7 @@ export function AmModule(
                         : HEARING_CORRECTION_COPY[id].gain}
                     </small>
                   </span>
-                </button>
+                </Toggle>
               )}
             </For>
           </div>

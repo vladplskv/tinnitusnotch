@@ -11,6 +11,7 @@ import {
   frequencyPosition,
 } from '../../visualization/frequency-scale';
 import { formatHzShort } from '../format';
+import { Button } from '@ui-sdk/solid/button';
 import { For, Show, createSignal, onSettled } from 'solid-js';
 import type { HearingCheck } from './hearing-check';
 import {
@@ -145,10 +146,9 @@ export function SpectrumStage(props: StageProps) {
         <Show when={hasNotch()}>
           <For each={['low', 'high'] as const}>
             {side => (
-              <button
-                type="button"
+              <Button
                 class="fw-edge"
-                aria-label={`Край выреза, ширина ${octaveText(q())}`}
+                aria-label={`Край выреза (${side === 'low' ? 'нижний' : 'верхний'}), ширина ${octaveText(q())}`}
                 style={{
                   left: `${x(notchEdges()[side])}px`,
                   top: `${PLOT_TOP}px`,
@@ -185,7 +185,7 @@ export function SpectrumStage(props: StageProps) {
                 }}
               >
                 <span class="fw-edge__grip" />
-              </button>
+              </Button>
             )}
           </For>
           <Show when={!showDots()}>
@@ -206,8 +206,7 @@ export function SpectrumStage(props: StageProps) {
             >
               <For each={check().entries()}>
                 {(entry, at) => (
-                  <button
-                    type="button"
+                  <Button
                     class="fw-dot"
                     data-value={entry.value}
                     data-current={check().index() === at() ? 'true' : undefined}

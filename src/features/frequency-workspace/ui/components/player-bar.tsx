@@ -1,9 +1,14 @@
-/*
- * The player bar pinned to the bottom of the console: what is playing on
- * the left, stop and play/pause in the middle with a session timer, mute
- * and the app volume on the right.
- */
 import { FILTER_COPY, formatHz } from '../format';
+import { Button } from '@ui-sdk/solid/button';
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+  SliderValue,
+} from '@ui-sdk/solid/slider';
+import { Toggle, ToggleIcon } from '@ui-sdk/solid/toggle';
 import { createSignal, onCleanup } from 'solid-js';
 import { getActiveBandStatus } from '../../playback/dsp/active-band';
 import { isCRTinnitusFrequency } from '../../model/cr-neuromodulation';
@@ -27,14 +32,12 @@ export function PlayerBar(
 ) {
   const caps = () => props.snapshot.capabilities;
   const status = () => props.snapshot.playback.status;
-  /* AM with no hearable band would only fail on start: say why instead. */
   const amBlocked = () =>
     props.session.selectedFilterId === 'decorrelating-am' &&
     getActiveBandStatus(props.session).blocked;
   const crBlocked = () =>
     props.session.selectedFilterId === 'cr-neuromodulation' &&
     !isCRTinnitusFrequency(frequency());
-  /* Why start is blocked, in full: it replaces the frequency and may wrap. */
   const blockedReason = () =>
     status() !== 'stopped'
       ? null
@@ -54,7 +57,6 @@ export function PlayerBar(
     props.snapshot.previewFrequencyHz ??
     props.session.tinnitusMatch.frequencyHz;
 
-  /* Therapy time: counts while playing, holds on pause, clears on stop. */
   const [elapsed, setElapsed] = createSignal(0);
   const timer = window.setInterval(() => {
     if (status() === 'playing') setElapsed(value => value + 1);
@@ -65,10 +67,10 @@ export function PlayerBar(
   let unmutedGain = DEFAULT_UNMUTED_GAIN;
   const setGain = (value: number) =>
     props.dispatch({ type: 'set-master-gain', value });
-  const toggleMute = () => {
+  const setMuted = (muted: boolean) => {
     haptic(8);
-    if (props.session.masterGain > 0) {
-      unmutedGain = props.session.masterGain;
+    if (muted) {
+      if (props.session.masterGain > 0) unmutedGain = props.session.masterGain;
       setGain(0);
     } else {
       setGain(unmutedGain || DEFAULT_UNMUTED_GAIN);
@@ -100,8 +102,7 @@ export function PlayerBar(
       </div>
 
       <div class="fw-player__transport">
-        <button
-          type="button"
+        <Button
           class="fw-player__key"
           aria-label="Стоп"
           title="Стоп"
@@ -112,9 +113,8 @@ export function PlayerBar(
           }}
         >
           <Glyph name="stop" />
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
           class="fw-player__play"
           data-state={action().state}
           aria-label={action().label}
@@ -140,42 +140,50 @@ export function PlayerBar(
                   : 'play'
             }
           />
-        </button>
+        </Button>
         <span class="fw-player__time" aria-label="Время терапии">
           {clock(elapsed())}
         </span>
       </div>
 
       <div class="fw-player__volume">
-        <button
-          type="button"
+        <Toggle
           class="fw-player__key"
-          aria-label={
-            props.session.masterGain > 0 ? 'Выключить звук' : 'Включить звук'
-          }
-          aria-pressed={props.session.masterGain === 0 ? 'true' : 'false'}
+          aria-label="Без звука"
+          pressed={props.session.masterGain === 0}
           disabled={!caps().canEdit}
-          onClick={toggleMute}
+          onPressedChange={setMuted}
         >
-          <Glyph name={props.session.masterGain > 0 ? 'volume' : 'mute'} />
-        </button>
-        <input
+          <ToggleIcon>
+            <Glyph name={props.session.masterGain > 0 ? 'volume' : 'mute'} />
+          </ToggleIcon>
+        </Toggle>
+        <Slider
           class="fw-player__gain"
-          type="range"
-          min="0"
-          max="100"
+          min={0}
+          max={100}
+          step={1}
           value={percent()}
-          style={{ '--value': String(props.session.masterGain) }}
           disabled={!caps().canEdit}
-          aria-label="Громкость приложения"
-          aria-valuetext={`${percent()}%`}
-          onInput={event => {
-            const value = Number(event.currentTarget.value);
+          format={value => `${value}%`}
+          onValueChange={value => {
             if (value % 10 === 0) haptic(4);
             setGain(value / 100);
           }}
-        />
-        <output class="fw-player__percent">{percent()}</output>
+        >
+          <SliderControl class="fw-player__gain-control">
+            <SliderTrack class="fw-player__gain-track">
+              <SliderIndicator class="fw-player__gain-indicator" />
+              <SliderThumb
+                class="fw-player__gain-thumb"
+                aria-label="Громкость приложения"
+              />
+            </SliderTrack>
+          </SliderControl>
+          <SliderValue class="fw-player__percent">
+            {() => String(percent())}
+          </SliderValue>
+        </Slider>
       </div>
     </section>
   );

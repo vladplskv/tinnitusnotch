@@ -1,8 +1,3 @@
-/*
- * Tactile controls of the workspace console: faders, step keys, rocker
- * selectors, momentary keys and the listen key, plus the small helpers they
- * share. Every control works with a mouse, a finger and a keyboard.
- */
 import type {
   FrequencyWorkspace,
   TherapyFilterDescription,
@@ -20,9 +15,20 @@ import {
   hzFromSliderPosition,
   sliderPositionFromHz,
 } from '../format';
+import { Button } from '@ui-sdk/solid/button';
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from '@ui-sdk/solid/segmented-control';
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+} from '@ui-sdk/solid/slider';
 import { For, Show, createSignal, onCleanup } from 'solid-js';
 
-/** What every console module reads from a ready workspace. */
 export interface WorkspaceProps {
   readonly snapshot: WorkspaceSnapshot;
   readonly session: TherapySession;
@@ -31,9 +37,6 @@ export interface WorkspaceProps {
   readonly readSpectrum: FrequencyWorkspace['readSpectrum'];
 }
 
-/* ---------- Haptics ---------- */
-
-/** A short buzz on phones that support it; silently nothing elsewhere. */
 export function haptic(durationMs = 6) {
   try {
     navigator.vibrate?.(durationMs);
@@ -43,8 +46,6 @@ export function haptic(durationMs = 6) {
 }
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
-
-/* ---------- Frequency helpers ---------- */
 
 export function createFrequencyControl(
   dispatch: (intent: WorkspaceIntent) => void,
@@ -67,11 +68,9 @@ export function createFrequencyControl(
 export const displayedFrequency = (props: WorkspaceProps) =>
   props.snapshot.previewFrequencyHz ?? props.session.tinnitusMatch.frequencyHz;
 
-/** Doto digits read best with a narrow group gap. */
 export const groupedDigits = (frequencyHz: number) =>
   new Intl.NumberFormat('ru-RU').format(Math.round(frequencyHz));
 
-/* White-noise notch: Q <-> width in octaves. */
 const MIN_Q = 0.1;
 const MAX_Q = 5;
 
@@ -86,7 +85,6 @@ export function qFromOctaves(octaves: number): number {
   return Math.round(Math.min(MAX_Q, Math.max(MIN_Q, q)) * 100) / 100;
 }
 
-/** 0 = narrowest notch, 1 = widest, on a log scale. */
 export const widthFromQ = (q: number) =>
   Math.log(q / MAX_Q) / Math.log(MIN_Q / MAX_Q);
 export const qFromWidth = (width: number) =>
@@ -97,8 +95,6 @@ export const octaveText = (q: number) =>
     maximumFractionDigits: 1,
     minimumFractionDigits: 1,
   }).format(notchOctaves(q))} окт.`;
-
-/* ---------- Playback helpers ---------- */
 
 export function transportAction(snapshot: WorkspaceSnapshot): {
   readonly label: string;
@@ -167,119 +163,55 @@ export const audibilityEntries = (session: TherapySession) =>
 
 export const HEARING_CORRECTIONS = ['a1', 'a2', 'c1', 'c2'] as const;
 
-/* ---------- Fader: a linear slide with a printed scale ---------- */
-
 interface FaderProps {
   readonly label: string;
-  /** 0..1 along the travel. */
   readonly value: number;
   readonly valueText: string;
-  /** Resolution of the travel; arrow keys move one unit. */
+  readonly formatValue?: (value: number) => string;
   readonly resolution?: number;
-  /** Haptic detents across the full travel, for example 10 octaves. */
   readonly detents?: number;
   readonly ticks?: readonly { readonly at: number; readonly label?: string }[];
-  /** Light the groove up to the cap, for amounts such as volume. */
   readonly fill?: boolean;
   readonly disabled?: boolean;
   readonly onInput: (value: number) => void;
   readonly onCommit: (value: number) => void;
 }
 
-/**
- * A native range input dressed as a mixing-desk fader. The input keeps the
- * keyboard and assistive tech; pointers are read by the fader itself so a
- * finger only moves it once the gesture turns sideways. A vertical swipe
- * that starts on the fader scrolls the page and leaves the value alone.
- */
 export function Fader(props: FaderProps) {
   const resolution = () => props.resolution ?? 100;
-  const [dragging, setDragging] = createSignal(false);
   let lastDetent = -1;
-  let lastValue = Number.NaN;
-  let input: HTMLInputElement | undefined;
-  let travel: HTMLDivElement | undefined;
-  let pointer: {
-    readonly id: number;
-    readonly startX: number;
-    readonly startY: number;
-  } | null = null;
 
-  const apply = (raw: number) => {
-    const value = Math.round(clamp01(raw) * resolution()) / resolution();
-    if (value === lastValue) return value;
-    lastValue = value;
-    if (props.detents) {
-      const detent = Math.floor(value * props.detents);
-      if (detent !== lastDetent) {
-        haptic(detent === 0 || detent === props.detents ? 14 : 5);
-        lastDetent = detent;
-      }
+  const toUnit = (raw: number) => clamp01(raw / resolution());
+
+  const buzzDetent = (unit: number) => {
+    if (!props.detents) return;
+    const detent = Math.floor(unit * props.detents);
+    if (detent !== lastDetent) {
+      haptic(detent === 0 || detent === props.detents ? 14 : 5);
+      lastDetent = detent;
     }
-    props.onInput(value);
-    return value;
-  };
-  /* The scale is inset by half a cap, so its box is the cap's travel. */
-  const valueAt = (clientX: number) => {
-    const rect = travel?.getBoundingClientRect();
-    return rect && rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
-  };
-  const engage = (fader: HTMLDivElement, event: PointerEvent) => {
-    fader.setPointerCapture(event.pointerId);
-    input?.focus({ preventScroll: true });
-    lastValue = Number.NaN;
-    setDragging(true);
-    apply(valueAt(event.clientX));
-  };
-  const release = (event: PointerEvent, commit: boolean) => {
-    if (!pointer || pointer.id !== event.pointerId) return;
-    pointer = null;
-    if (!dragging()) return;
-    setDragging(false);
-    if (commit) props.onCommit(apply(valueAt(event.clientX)));
   };
 
   return (
-    <div
+    <Slider
       class="fw-fader"
       data-fill={props.fill ? 'true' : undefined}
-      data-disabled={props.disabled ? 'true' : undefined}
-      data-dragging={dragging() ? 'true' : undefined}
-      style={{ '--value': String(clamp01(props.value)) }}
-      onPointerDown={event => {
-        if (props.disabled || pointer || event.button !== 0) return;
-        pointer = {
-          id: event.pointerId,
-          startX: event.clientX,
-          startY: event.clientY,
-        };
-        /* A mouse means it; a finger may be scrolling past. */
-        if (event.pointerType === 'mouse') {
-          event.preventDefault();
-          engage(event.currentTarget, event);
-        }
+      min={0}
+      max={resolution()}
+      step={1}
+      value={Math.round(clamp01(props.value) * resolution())}
+      disabled={props.disabled}
+      format={raw =>
+        props.formatValue ? props.formatValue(toUnit(raw)) : props.valueText
+      }
+      onValueChange={raw => {
+        const unit = toUnit(raw);
+        buzzDetent(unit);
+        props.onInput(unit);
       }}
-      onPointerMove={event => {
-        if (!pointer || pointer.id !== event.pointerId) return;
-        if (!dragging()) {
-          const deltaX = Math.abs(event.clientX - pointer.startX);
-          const deltaY = Math.abs(event.clientY - pointer.startY);
-          if (deltaX > 8 && deltaX > deltaY) engage(event.currentTarget, event);
-          return;
-        }
-        event.preventDefault();
-        apply(valueAt(event.clientX));
-      }}
-      onPointerUp={event => release(event, true)}
-      onPointerCancel={event => release(event, true)}
+      onValueCommit={raw => props.onCommit(toUnit(raw))}
     >
-      <div
-        ref={element => {
-          travel = element;
-        }}
-        class="fw-fader__scale"
-        aria-hidden="true"
-      >
+      <div class="fw-fader__scale" aria-hidden="true">
         <For each={props.ticks ?? []}>
           {tick => (
             <>
@@ -300,32 +232,17 @@ export function Fader(props: FaderProps) {
           )}
         </For>
       </div>
-      <input
-        ref={element => {
-          input = element;
-        }}
-        class="fw-fader__input"
-        type="range"
-        min="0"
-        max={resolution()}
-        step="1"
-        value={Math.round(clamp01(props.value) * resolution())}
-        disabled={props.disabled}
-        aria-label={props.label}
-        aria-valuetext={props.valueText}
-        onInput={event => {
-          lastValue = Number.NaN;
-          apply(Number(event.currentTarget.value) / resolution());
-        }}
-        onChange={event =>
-          props.onCommit(Number(event.currentTarget.value) / resolution())
-        }
-      />
-    </div>
+      <SliderControl class="fw-fader__control">
+        <SliderTrack class="fw-fader__track">
+          <Show when={props.fill}>
+            <SliderIndicator class="fw-fader__indicator" />
+          </Show>
+          <SliderThumb class="fw-fader__thumb" aria-label={props.label} />
+        </SliderTrack>
+      </SliderControl>
+    </Slider>
   );
 }
-
-/* ---------- Frequency step keys ---------- */
 
 const NUDGES = [
   { label: '«', title: 'Октавой ниже', ratio: 0.5 },
@@ -334,7 +251,6 @@ const NUDGES = [
   { label: '»', title: 'Октавой выше', ratio: 2 },
 ];
 
-/** Precise steps for fingers: semitone and octave keys. */
 export function FrequencyNudges(props: {
   readonly frequencyHz: number;
   readonly disabled?: boolean;
@@ -344,8 +260,7 @@ export function FrequencyNudges(props: {
     <div class="fw-nudges" role="group" aria-label="Шаг частоты">
       <For each={NUDGES}>
         {nudge => (
-          <button
-            type="button"
+          <Button
             class="fw-key fw-key--square"
             title={nudge.title}
             aria-label={nudge.title}
@@ -356,24 +271,22 @@ export function FrequencyNudges(props: {
             }}
           >
             {nudge.label}
-          </button>
+          </Button>
         )}
       </For>
     </div>
   );
 }
 
-/** Frequency fader position <-> Hz, on the app's log slider scale. */
 export const faderFromHz = (frequencyHz: number) =>
   sliderPositionFromHz(frequencyHz) / 1_000;
 export const hzFromFader = (value: number) =>
   hzFromSliderPosition(value * 1_000);
 
-/* ---------- Rocker: a two- or more-way physical selector ---------- */
-
 interface RockerProps<T extends string> {
   readonly label: string;
   readonly value: T;
+  readonly orientation?: 'horizontal' | 'vertical';
   readonly options: readonly {
     readonly value: T;
     readonly label: string;
@@ -385,61 +298,33 @@ interface RockerProps<T extends string> {
 
 export function Rocker<T extends string>(props: RockerProps<T>) {
   return (
-    <div
+    <SegmentedControl
       class="fw-rocker"
-      role="radiogroup"
       aria-label={props.label}
-      onKeyDown={event => {
-        /* Radio keys: arrows move the choice and the focus. */
-        const step =
-          event.key === 'ArrowRight' || event.key === 'ArrowDown'
-            ? 1
-            : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-              ? -1
-              : 0;
-        if (step === 0 || props.disabled) return;
-        event.preventDefault();
-        const count = props.options.length;
-        const at = props.options.findIndex(o => o.value === props.value);
-        const next = props.options[(at + step + count) % count]!;
+      orientation={props.orientation}
+      value={props.value}
+      disabled={props.disabled}
+      onValueChange={next => {
+        if (next === null || next === props.value) return;
         haptic(10);
-        props.onChange(next.value);
-        const sides =
-          event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]');
-        sides[(at + step + count) % count]?.focus();
+        props.onChange(next as T);
       }}
     >
       <For each={props.options}>
         {option => (
-          <button
-            type="button"
-            role="radio"
-            class="fw-rocker__side"
-            aria-checked={props.value === option.value ? 'true' : 'false'}
-            tabindex={props.value === option.value ? 0 : -1}
-            disabled={props.disabled}
-            onClick={() => {
-              if (props.value === option.value) return;
-              haptic(10);
-              props.onChange(option.value);
-            }}
-          >
+          <SegmentedControlItem value={option.value} class="fw-rocker__side">
             <span class="fw-rocker__label">{option.label}</span>
             <Show when={option.hint}>
               <span class="fw-rocker__hint">{option.hint}</span>
             </Show>
-          </button>
+          </SegmentedControlItem>
         )}
       </For>
-    </div>
+    </SegmentedControl>
   );
 }
 
-/* ---------- Listen key: hold to hear, slide to retune ---------- */
-
-/** Sideways travel for one octave while the listen key is held. */
 const SCRUB_PX_PER_OCTAVE = 140;
-/** Movement below this is a wobbly finger, not a retune. */
 const SCRUB_DEAD_ZONE_PX = 6;
 
 interface ListenKeyProps {
@@ -450,12 +335,6 @@ interface ListenKeyProps {
   readonly label?: string;
 }
 
-/**
- * Momentary key for the matching tone. While it is held, sliding the
- * finger or the cursor left or right retunes the tone live (one octave per
- * 140 px, a light tick on every semitone); releasing stops the sound and
- * keeps the new frequency. With the keyboard: hold Space, step with arrows.
- */
 export function ListenKey(props: ListenKeyProps) {
   const limiter = createFrequencyControl(props.dispatch);
   const [held, setHeld] = createSignal(false);
@@ -500,8 +379,7 @@ export function ListenKey(props: ListenKeyProps) {
   };
 
   return (
-    <button
-      type="button"
+    <Button
       class={`fw-hold fw-listen ${props.class ?? ''}`}
       data-active={
         held() || stimulusPlaying(props.snapshot.playback) ? 'true' : undefined
@@ -576,11 +454,9 @@ export function ListenKey(props: ListenKeyProps) {
       <span class="fw-listen__arrow" data-side="high" aria-hidden="true">
         ›
       </span>
-    </button>
+    </Button>
   );
 }
-
-/* ---------- Glyphs ---------- */
 
 export function Glyph(props: {
   readonly name:
@@ -664,7 +540,6 @@ export function Glyph(props: {
   );
 }
 
-/** Octave ticks on the 20 Hz to 22 kHz log fader. */
 export const FREQUENCY_TICKS = [
   { at: 0, label: '20' },
   ...[125, 500, 2_000, 8_000].map(hz => ({

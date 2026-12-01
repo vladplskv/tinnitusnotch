@@ -5,6 +5,16 @@ import type {
   WorkspaceSnapshot,
 } from '../index';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from '@ui-sdk/solid/dialog';
+import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/solid/tabs';
 import { Show, createEffect, createSignal } from 'solid-js';
 import { Coach } from './components/coach';
 import { ConsoleModules, ScreenModule } from './components/console';
@@ -13,7 +23,6 @@ import { PlayerBar } from './components/player-bar';
 import { PresetCreateForm, PresetList } from './components/presets-panel';
 import {
   ConfirmationPanel,
-  ModalDialog,
   RecoveryPanel,
 } from './components/workspace-feedback';
 import './frequency-workspace.css';
@@ -82,14 +91,10 @@ export function FrequencyWorkspaceView(props: FrequencyWorkspaceViewProps) {
           />
         )}
       </Show>
-      <Show when={props.snapshot.pendingConfirmation}>
-        {confirmation => (
-          <ConfirmationPanel
-            confirmation={confirmation()}
-            dispatch={props.dispatch}
-          />
-        )}
-      </Show>
+      <ConfirmationPanel
+        confirmation={props.snapshot.pendingConfirmation}
+        dispatch={props.dispatch}
+      />
     </Show>
   );
 }
@@ -103,36 +108,71 @@ interface ReadyWorkspaceProps extends FrequencyWorkspaceViewProps {
   readonly setPresetsOpen: (open: boolean) => void;
 }
 
-/**
- * The studio console: the spectrum on top, the working modules under it and
- * the player bar at the bottom. The coach is a separate section. In AM mode
- * the hearing check takes over the module area until it is closed.
- */
 function ReadyWorkspace(props: ReadyWorkspaceProps) {
   const check = createHearingCheck(props);
   const capabilities = () => props.snapshot.capabilities;
   const go = (next: Section) => {
-    /* A running check lives in the section it was started from. */
     if (next !== props.section) check.finish();
     props.setSection(next);
     window.scrollTo({ top: 0 });
   };
 
   return (
-    <div class="fw-app" data-tab={props.section}>
+    <Tabs
+      class="fw-app"
+      data-tab={props.section}
+      value={props.section}
+      onValueChange={next => {
+        if (next === 'console' || next === 'coach') go(next);
+      }}
+    >
       <div class="fw-device">
         <header class="fw-app-top">
           <h1 class="fw-app-brand">Tinnitus Notch</h1>
-          <nav class="fw-tabs" aria-label="Разделы">
-            <SectionButtons section={props.section} onSelect={go} />
-          </nav>
-          <button
-            type="button"
-            class="fw-key fw-key--sm"
-            onClick={() => props.setPresetsOpen(true)}
-          >
-            Пресеты
-          </button>
+          <TabsList class="fw-tabs" aria-label="Разделы">
+            <TabsTab value="console">Пульт</TabsTab>
+            <TabsTab value="coach">Тренер</TabsTab>
+          </TabsList>
+          <Dialog open={props.presetsOpen} onOpenChange={props.setPresetsOpen}>
+            <DialogTrigger class="fw-key fw-key--sm">Пресеты</DialogTrigger>
+            <DialogBackdrop class="fw-dialog-backdrop" />
+            <DialogContent class="fw-dialog fw-dialog--sheet">
+              <div class="fw-dialog__body">
+                <div class="fw-sheet__header">
+                  <DialogTitle>Пресеты</DialogTitle>
+                  <DialogClose
+                    render={closeProps => (
+                      <Button {...closeProps} variant="ghost" size="sm">
+                        Закрыть
+                      </Button>
+                    )}
+                  />
+                </div>
+                <DialogDescription class="fw-help">
+                  Пресет хранит частоту, громкость и один выбранный звук с его
+                  настройками. Открытие пресета не включает звук.
+                </DialogDescription>
+                <PresetList
+                  presets={props.snapshot.presets}
+                  dirtyPresetId={props.snapshot.dirtyPresetId}
+                  loadedPresetId={props.snapshot.loadedPresetId}
+                  selectedFilterId={props.session.selectedFilterId}
+                  canSave={capabilities().canSavePreset}
+                  canLoad={capabilities().canLoadPreset}
+                  dispatch={props.dispatch}
+                />
+                <div class="fw-sheet__create">
+                  <h3>Сохранить текущую настройку</h3>
+                  <PresetCreateForm
+                    id="sheet-preset-name"
+                    presets={props.snapshot.presets}
+                    canSave={capabilities().canSavePreset}
+                    dispatch={props.dispatch}
+                  />
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
         </header>
 
         <Show when={props.snapshot.persistence.status === 'unavailable'}>
@@ -152,25 +192,29 @@ function ReadyWorkspace(props: ReadyWorkspaceProps) {
           </div>
         </Show>
 
-        <Show
-          when={props.section === 'console'}
-          fallback={
+        <main>
+          <TabsPanel value="console">
+            <div class="fw-console">
+              <ScreenModule {...props} check={check} />
+              <ConsoleModules {...props} check={check} />
+            </div>
+          </TabsPanel>
+
+          <TabsPanel value="coach">
             <div class="fw-coach-panel">
               <Coach {...props} check={check} onDone={() => go('console')} />
             </div>
-          }
-        >
-          <main class="fw-console">
-            <ScreenModule {...props} check={check} />
-            <ConsoleModules {...props} check={check} />
-          </main>
-        </Show>
+          </TabsPanel>
+        </main>
 
-        <p class="fw-disclaimer">
-          Это экспериментальный звуковой инструмент, а не лечение. Он не
-          измеряет громкость в наушниках и не проверяет слух. Начинайте с низкой
-          системной громкости и сразу останавливайте звук, если он неприятен.
-        </p>
+        <footer>
+          <p class="fw-disclaimer">
+            Это экспериментальный звуковой инструмент, а не лечение. Он не
+            измеряет громкость в наушниках и не проверяет слух. Начинайте с
+            низкой системной громкости и сразу останавливайте звук, если он
+            неприятен.
+          </p>
+        </footer>
       </div>
 
       <Show when={check.index() === null}>
@@ -180,76 +224,7 @@ function ReadyWorkspace(props: ReadyWorkspaceProps) {
           dispatch={props.dispatch}
         />
       </Show>
-      <nav class="fw-tabbar" aria-label="Разделы">
-        <SectionButtons section={props.section} onSelect={go} />
-      </nav>
-
-      <Show when={props.presetsOpen}>
-        <ModalDialog
-          labelledBy="presets-heading"
-          class="fw-dialog--sheet"
-          onCancel={() => props.setPresetsOpen(false)}
-        >
-          <div class="fw-sheet__header">
-            <h2 id="presets-heading">Пресеты</h2>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => props.setPresetsOpen(false)}
-            >
-              Закрыть
-            </Button>
-          </div>
-          <p class="fw-help">
-            Пресет хранит частоту, громкость и один выбранный звук с его
-            настройками. Открытие пресета не включает звук.
-          </p>
-          <PresetList
-            presets={props.snapshot.presets}
-            dirtyPresetId={props.snapshot.dirtyPresetId}
-            loadedPresetId={props.snapshot.loadedPresetId}
-            selectedFilterId={props.session.selectedFilterId}
-            canSave={capabilities().canSavePreset}
-            canLoad={capabilities().canLoadPreset}
-            dispatch={props.dispatch}
-          />
-          <div class="fw-sheet__create">
-            <h3>Сохранить текущую настройку</h3>
-            <PresetCreateForm
-              id="sheet-preset-name"
-              presets={props.snapshot.presets}
-              canSave={capabilities().canSavePreset}
-              dispatch={props.dispatch}
-            />
-          </div>
-        </ModalDialog>
-      </Show>
-    </div>
-  );
-}
-
-function SectionButtons(props: {
-  readonly section: Section;
-  readonly onSelect: (section: Section) => void;
-}) {
-  return (
-    <>
-      <button
-        type="button"
-        aria-current={props.section === 'console' ? 'page' : undefined}
-        onClick={() => props.onSelect('console')}
-      >
-        Пульт
-      </button>
-      <button
-        type="button"
-        aria-current={props.section === 'coach' ? 'page' : undefined}
-        onClick={() => props.onSelect('coach')}
-      >
-        Тренер
-      </button>
-    </>
+    </Tabs>
   );
 }
 

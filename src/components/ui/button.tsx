@@ -1,14 +1,14 @@
 import { cn } from '@/lib/utils';
-
-import * as ButtonPrimitive from '@kobalte/core/button';
-import type { PolymorphicProps } from '@kobalte/core/polymorphic';
+import {
+  Button as ButtonPrimitive,
+  type ButtonState,
+} from '@ui-sdk/solid/button';
 import type { VariantProps } from 'class-variance-authority';
 import { cva } from 'class-variance-authority';
-import { omit, type ParentProps } from 'solid-js';
-import type { ValidComponent } from '@solidjs/web';
+import { omit, type ComponentProps } from 'solid-js';
 
 const buttonVariants = cva(
-  "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -38,21 +38,23 @@ const buttonVariants = cva(
   },
 );
 
-type ButtonProps<T extends ValidComponent = 'button'> =
-  ButtonPrimitive.ButtonRootProps<T> &
-    VariantProps<typeof buttonVariants> &
-    ParentProps & { class?: string | undefined };
+type ButtonPrimitiveProps = ComponentProps<typeof ButtonPrimitive>;
 
-const Button = <T extends ValidComponent = 'button'>(
-  props: PolymorphicProps<T, ButtonProps<T>>,
-) => {
-  const others = omit(props as ButtonProps, 'variant', 'size', 'class');
+type ButtonProps = Omit<ButtonPrimitiveProps, 'class'> &
+  VariantProps<typeof buttonVariants> & {
+    class?: string | ((state: ButtonState) => string | undefined) | undefined;
+  };
+
+const Button = (props: ButtonProps) => {
+  const others = omit(props, 'variant', 'size', 'class');
   return (
-    <ButtonPrimitive.Root
-      class={cn(
-        buttonVariants({ variant: props.variant, size: props.size }),
-        props.class,
-      )}
+    <ButtonPrimitive
+      class={state =>
+        cn(
+          buttonVariants({ variant: props.variant, size: props.size }),
+          typeof props.class === 'function' ? props.class(state) : props.class,
+        )
+      }
       {...others}
     />
   );
