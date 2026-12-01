@@ -652,6 +652,67 @@ test.describe('ui-sdk workspace components', () => {
         await expect(amAlert).toBeHidden();
       }
 
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+            return raw
+              ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+              : null;
+          }),
+        )
+        .toBe(20);
+      await reloadedSlider.focus();
+      await page.keyboard.down('ArrowRight');
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '21\u00a0Гц',
+      );
+      await expect(amAlert).toBeHidden();
+
+      const keyTouchStartX =
+        reloadedTrackBox!.x + reloadedTrackBox!.width * 0.2;
+      const keyTouchEndX = reloadedTrackBox!.x + reloadedTrackBox!.width * 0.7;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: keyTouchStartX, y: touchBackY, id: 6 }],
+      });
+      for (let step = 1; step <= 6; step += 1) {
+        const x = keyTouchStartX + ((keyTouchEndX - keyTouchStartX) * step) / 6;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: touchBackY, id: 6 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '21\u00a0Гц',
+      );
+      await expect(amAlert).toBeHidden();
+      expect(
+        await page.evaluate(() => {
+          const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+          return raw
+            ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+            : null;
+        }),
+      ).toBe(20);
+
+      await page.keyboard.up('ArrowRight');
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '21\u00a0Гц',
+      );
+      if (await amAlert.isVisible()) {
+        await page.keyboard.press('Escape');
+        await expect(amAlert).toBeHidden();
+      }
+
       await page.getByRole('button', { name: 'Пресеты' }).click();
       const dialog = page.getByRole('dialog', { name: 'Пресеты' });
       await expect(dialog).toBeVisible();

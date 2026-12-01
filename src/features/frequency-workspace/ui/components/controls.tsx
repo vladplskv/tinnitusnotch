@@ -315,12 +315,35 @@ export function Fader(props: FaderProps) {
   const isPointerReason = (reason: string | null) =>
     reason === 'drag' || reason === 'track-press';
 
+  const conflictsWithOwner = (reason: string) => {
+    const owner = activeReason();
+    if (touchDragging()) {
+      return (
+        reason === 'step-key' ||
+        isPointerReason(reason) ||
+        reason === 'accessibility-adjust'
+      );
+    }
+    if (isPointerReason(owner)) {
+      return reason === 'step-key' || reason === 'accessibility-adjust';
+    }
+    if (owner === 'step-key') {
+      return (
+        isPointerReason(reason) ||
+        reason === 'accessibility-adjust' ||
+        (reason === 'imperative' && applyingTouchValue)
+      );
+    }
+    return false;
+  };
+
   const finishTouch = (event: PointerEvent, commit: boolean) => {
     if (!touchPointer || touchPointer.id !== event.pointerId) return;
     const { startRaw, offset } = touchPointer;
     touchPointer = null;
     if (!touchDragging()) return;
     setTouchDragging(false);
+    if (activeReason() !== null) return;
     const raw = touchRawAt(event.clientX, offset);
     if (raw === startRaw && props.onCancel) {
       props.onCancel();
@@ -351,12 +374,7 @@ export function Fader(props: FaderProps) {
             : props.valueText
       }
       onValueChange={(raw, details) => {
-        const owner = activeReason();
-        if (
-          ((isPointerReason(owner) || touchDragging()) &&
-            details.reason === 'step-key') ||
-          (owner === 'step-key' && isPointerReason(details.reason))
-        ) {
+        if (conflictsWithOwner(details.reason)) {
           details.cancel();
           return;
         }
@@ -403,14 +421,7 @@ export function Fader(props: FaderProps) {
         }
       }}
       onValueCommit={(raw, details) => {
-        const owner = activeReason();
-        if (
-          ((isPointerReason(owner) || touchDragging()) &&
-            details.reason === 'step-key') ||
-          (owner === 'step-key' && isPointerReason(details.reason))
-        ) {
-          return;
-        }
+        if (conflictsWithOwner(details.reason)) return;
         stopWatchingPointerEnd();
         interactionStartRaw = null;
         setActiveRaw(null);
@@ -427,16 +438,16 @@ export function Fader(props: FaderProps) {
         }}
         onFocusOut={scheduleKeyEnd}
         onPointerDown={event => {
-          if (
-            props.disabled ||
-            event.pointerType === 'mouse' ||
-            event.button !== 0
-          ) {
+          if (props.disabled || event.button !== 0) return;
+          if (event.pointerType === 'mouse') {
+            if (touchDragging() || activeReason() === 'step-key') {
+              event.preventDefault();
+            }
             return;
           }
           // Skip immediate press-to-seek on touch so vertical swipes still scroll the page.
           event.preventDefault();
-          if (touchPointer) return;
+          if (touchPointer || activeReason() !== null) return;
           const startRaw = currentRaw();
           const pressedThumb =
             event.target instanceof Element &&
@@ -452,6 +463,11 @@ export function Fader(props: FaderProps) {
         }}
         onPointerMove={event => {
           if (!touchPointer || touchPointer.id !== event.pointerId) return;
+          if (activeReason() !== null) {
+            touchPointer = null;
+            setTouchDragging(false);
+            return;
+          }
           if (!touchDragging()) {
             const deltaX = Math.abs(event.clientX - touchPointer.startX);
             const deltaY = Math.abs(event.clientY - touchPointer.startY);
