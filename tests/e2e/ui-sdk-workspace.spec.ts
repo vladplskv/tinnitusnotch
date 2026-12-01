@@ -26,10 +26,18 @@ test.describe('ui-sdk workspace components', () => {
     const freqSlider = page.getByRole('slider', {
       name: 'Частота шума в ушах',
     });
-    const beforeFreq = Number(await freqSlider.inputValue());
     await freqSlider.focus();
+    await page.keyboard.press('Home');
+    await expect(freqSlider).toHaveValue('0');
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '20\u00a0Гц');
+
     await page.keyboard.press('ArrowRight');
-    await expect(freqSlider).toHaveValue(String(beforeFreq + 1));
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
+
+    await page.reload();
+    await expect(
+      page.getByRole('slider', { name: 'Частота шума в ушах' }),
+    ).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
 
     const soundTypeGroup = page.getByRole('radiogroup', {
       name: 'Характер шума',
@@ -57,7 +65,19 @@ test.describe('ui-sdk workspace components', () => {
     expect(Number(await volumeSlider.inputValue())).toBeGreaterThan(0);
 
     const soundGroup = page.getByRole('radiogroup', { name: 'Звук терапии' });
-    await soundGroup.getByRole('radio', { name: /CR-тоны/ }).click();
+    const whiteNoiseRadio = soundGroup.getByRole('radio', {
+      name: /Белый шум/,
+    });
+    const crRadio = soundGroup.getByRole('radio', { name: /CR-тоны/ });
+    await whiteNoiseRadio.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(crRadio).toHaveAttribute('aria-checked', 'true');
+    await expect(crRadio).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(whiteNoiseRadio).toHaveAttribute('aria-checked', 'true');
+    await expect(whiteNoiseRadio).toBeFocused();
+
+    await crRadio.click();
     const crNoiseGroup = page.getByRole('radiogroup', {
       name: 'Белый шум под тонами',
     });
@@ -87,7 +107,61 @@ test.describe('ui-sdk workspace components', () => {
     expect(errors).toEqual([]);
   });
 
-  test('presets dialog, field validation, delete alert dialog, and focus restoration', async ({
+  test('frequency fader reports exact resting frequency and ListenKey scrub commits on release', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const freqSlider = page.getByRole('slider', {
+      name: 'Частота шума в ушах',
+    });
+
+    await page.getByRole('button', { name: 'Октавой ниже' }).click();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '1,5\u00a0кГц');
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+          return raw
+            ? JSON.parse(raw).session?.tinnitusMatch?.frequencyHz
+            : null;
+        }),
+      )
+      .toBe(1500);
+
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+      if (!raw) throw new Error('Expected persisted workspace document');
+      const doc = JSON.parse(raw);
+      doc.session.tinnitusMatch.frequencyHz = 500;
+      localStorage.setItem('tinnitusnotch.workspace.v1', JSON.stringify(doc));
+    });
+    await page.reload();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
+
+    const listenButton = page.getByRole('button', { name: /Слушать/ });
+    await listenButton.evaluate(el =>
+      el.scrollIntoView({ block: 'center', inline: 'center' }),
+    );
+    const box = await listenButton.boundingBox();
+    expect(box).not.toBeNull();
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await expect(listenButton).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(startX + 70, startY, { steps: 6 });
+    await page.mouse.up();
+    await expect(listenButton).toHaveAttribute('aria-pressed', 'false');
+
+    const committedText = await freqSlider.getAttribute('aria-valuetext');
+    expect(committedText).not.toBe('500\u00a0Гц');
+
+    await page.reload();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', committedText!);
+  });
+
+  test('presets dialog, field validation, draft retention, safe focus on destructive alert, and focus restoration', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -106,21 +180,24 @@ test.describe('ui-sdk workspace components', () => {
     await expect(presetsTrigger).toBeFocused();
 
     await presetsTrigger.click();
-    await expect(presetsDialog).toBeVisible();
-
-    const nameInput = presetsDialog.getByLabel('Название нового пресета');
-    await nameInput.fill('Вечер');
+    await presetsDialog.getByLabel('Название нового пресета').fill('Вечер');
     await presetsDialog
       .getByRole('button', { name: 'Сохранить пресет' })
       .click();
-
     await expect(presetsDialog).toBeHidden();
+
+    await presetsTrigger.click();
+    await presetsDialog.getByLabel('Название нового пресета').fill('Утро');
+    await presetsDialog
+      .getByRole('button', { name: 'Сохранить пресет' })
+      .click();
+    await expect(presetsDialog).toBeHidden();
+
     await presetsTrigger.click();
     await expect(presetsDialog).toBeVisible();
 
-    await expect(
-      presetsDialog.getByLabel('Название пресета «Вечер»'),
-    ).toHaveValue('Вечер');
+    const eveningInput = presetsDialog.getByLabel('Название пресета «Вечер»');
+    await expect(eveningInput).toHaveValue('Вечер');
 
     const nextNameInput = presetsDialog.getByLabel('Название нового пресета');
     await nextNameInput.fill('Вечер');
@@ -129,25 +206,44 @@ test.describe('ui-sdk workspace components', () => {
       presetsDialog.getByText('Пресет с таким названием уже есть.'),
     ).toBeVisible();
 
-    await presetsDialog.getByRole('button', { name: 'Удалить' }).click();
+    await eveningInput.fill('Вечер черновик');
+
+    const morningCard = presetsDialog.locator('article.fw-preset', {
+      has: page.getByLabel('Название пресета «Утро»'),
+    });
+    const morningDeleteButton = morningCard.getByRole('button', {
+      name: 'Удалить',
+    });
+    await morningDeleteButton.focus();
+    await page.keyboard.press('Enter');
+
     const deleteDialog = page.getByRole('alertdialog', {
       name: 'Удалить пресет?',
     });
     await expect(deleteDialog).toBeVisible();
-
-    await deleteDialog.getByRole('button', { name: 'Отмена' }).click();
-    await expect(deleteDialog).toBeHidden();
     await expect(
-      presetsDialog.getByLabel('Название пресета «Вечер»'),
-    ).toBeVisible();
+      deleteDialog.getByRole('button', { name: 'Отмена' }),
+    ).toBeFocused();
 
-    await presetsDialog.getByRole('button', { name: 'Удалить' }).click();
+    await page.keyboard.press('Enter');
+    await expect(deleteDialog).toBeHidden();
+    await expect(morningDeleteButton).toBeFocused();
+    await expect(eveningInput).toHaveValue('Вечер черновик');
+
+    await morningDeleteButton.click();
     await expect(deleteDialog).toBeVisible();
     await deleteDialog.getByRole('button', { name: 'Удалить пресет' }).click();
     await expect(deleteDialog).toBeHidden();
     await expect(
-      presetsDialog.getByLabel('Название пресета «Вечер»'),
+      presetsDialog.getByLabel('Название пресета «Утро»'),
     ).toHaveCount(0);
+    await expect(eveningInput).toHaveValue('Вечер черновик');
+
+    const focusedInsideDialog = await page.evaluate(() => {
+      const dialog = document.querySelector('[role="dialog"]');
+      return dialog !== null && dialog.contains(document.activeElement);
+    });
+    expect(focusedInsideDialog).toBe(true);
 
     await presetsDialog.getByRole('button', { name: 'Закрыть' }).click();
     await expect(presetsDialog).toBeHidden();
@@ -193,29 +289,108 @@ test.describe('ui-sdk workspace components', () => {
     expect(errors).toEqual([]);
   });
 
-  test('mobile viewport renders bottom tabs and presets sheet cleanly', async ({
-    page,
+  test('touch device vertical swipe scrolls page without moving fader, and horizontal drag commits frequency', async ({
+    browser,
+    baseURL,
   }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/');
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
 
-    const tablist = page.getByRole('tablist', { name: 'Разделы' });
-    await expect(tablist).toBeVisible();
-    const box = await tablist.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box!.y + box!.height).toBeGreaterThan(750);
+    try {
+      await page.goto(baseURL!);
 
-    await page.getByRole('tab', { name: 'Тренер' }).click();
-    await expect(
-      page.getByRole('heading', { name: 'На что похож ваш шум в ушах?' }),
-    ).toBeVisible();
+      const tablist = page.getByRole('tablist', { name: 'Разделы' });
+      await expect(tablist).toBeVisible();
+      const tabBox = await tablist.boundingBox();
+      expect(tabBox).not.toBeNull();
+      expect(tabBox!.y + tabBox!.height).toBeGreaterThan(750);
 
-    await page.getByRole('button', { name: 'Пресеты' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Пресеты' });
-    await expect(dialog).toBeVisible();
-    const dialogBox = await dialog.boundingBox();
-    expect(dialogBox).not.toBeNull();
-    expect(dialogBox!.width).toBeGreaterThanOrEqual(380);
+      const freqSlider = page.getByRole('slider', {
+        name: 'Частота шума в ушах',
+      });
+      const faderControl = page.locator('.fw-freq .fw-fader__control');
+      expect(
+        await faderControl.evaluate(el => getComputedStyle(el).touchAction),
+      ).toBe('pan-y');
+      const controlBox = await faderControl.boundingBox();
+      expect(controlBox).not.toBeNull();
+
+      const beforeValue = await freqSlider.inputValue();
+      const beforeScrollY = await page.evaluate(() => window.scrollY);
+
+      const cdp = await context.newCDPSession(page);
+      const startX = Math.round(controlBox!.x + controlBox!.width * 0.25);
+      const startY = Math.round(controlBox!.y + controlBox!.height / 2);
+
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: startX, y: startY, id: 1 }],
+      });
+      for (let step = 1; step <= 8; step += 1) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: startX, y: startY - step * 25, id: 1 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+
+      await expect(freqSlider).toHaveValue(beforeValue);
+      await expect
+        .poll(() => page.evaluate(() => window.scrollY))
+        .toBeGreaterThan(beforeScrollY);
+
+      await faderControl.scrollIntoViewIfNeeded();
+      const boxAfterScroll = await faderControl.boundingBox();
+      expect(boxAfterScroll).not.toBeNull();
+      const dragY = Math.round(boxAfterScroll!.y + boxAfterScroll!.height / 2);
+      const dragStartX = Math.round(
+        boxAfterScroll!.x + boxAfterScroll!.width * 0.25,
+      );
+      const dragEndX = Math.round(
+        boxAfterScroll!.x + boxAfterScroll!.width * 0.55,
+      );
+
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: dragStartX, y: dragY, id: 2 }],
+      });
+      for (let step = 1; step <= 8; step += 1) {
+        const x = Math.round(dragStartX + ((dragEndX - dragStartX) * step) / 8);
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: dragY, id: 2 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+
+      await expect(freqSlider).not.toHaveValue(beforeValue);
+      const draggedText = await freqSlider.getAttribute('aria-valuetext');
+      expect(draggedText).not.toBe('3\u00a0кГц');
+
+      await page.reload();
+      await expect(
+        page.getByRole('slider', { name: 'Частота шума в ушах' }),
+      ).toHaveAttribute('aria-valuetext', draggedText!);
+
+      await page.getByRole('button', { name: 'Пресеты' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Пресеты' });
+      await expect(dialog).toBeVisible();
+      const dialogBox = await dialog.boundingBox();
+      expect(dialogBox).not.toBeNull();
+      expect(dialogBox!.width).toBeGreaterThanOrEqual(380);
+    } finally {
+      await context.close();
+    }
   });
 
   test('ui-sdk agent bridge discovers and operates workspace controls', async ({

@@ -13,7 +13,7 @@ import {
   FieldLabel,
 } from '@ui-sdk/solid/field';
 import { Input } from '@ui-sdk/solid/input';
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
 
 type AvailablePreset = Extract<
   WorkspacePresetEntry,
@@ -22,6 +22,9 @@ type AvailablePreset = Extract<
 
 const availablePresets = (entries: readonly WorkspacePresetEntry[]) =>
   entries.flatMap(entry => (entry.kind === 'available' ? [entry.preset] : []));
+
+const entryId = (entry: WorkspacePresetEntry) =>
+  entry.kind === 'available' ? entry.preset.id : entry.id;
 
 const NAME_TAKEN_TEXT = 'Пресет с таким названием уже есть.';
 
@@ -99,6 +102,10 @@ interface PresetListProps {
 }
 
 export function PresetList(props: PresetListProps) {
+  const entryIds = createMemo(() => props.presets.map(entryId));
+  const entryFor = (id: string) =>
+    props.presets.find(entry => entryId(entry) === id);
+
   return (
     <Show
       when={props.presets.length > 0}
@@ -110,36 +117,47 @@ export function PresetList(props: PresetListProps) {
       }
     >
       <ul class="fw-preset-list">
-        <For each={props.presets}>
-          {entry => (
-            <li>
-              <Show
-                when={entry.kind === 'available' ? entry.preset : null}
-                fallback={
-                  <UnavailablePresetCard
-                    entry={entry}
-                    dispatch={props.dispatch}
-                  />
-                }
-              >
-                {preset => (
+        <For each={entryIds()}>
+          {id => {
+            const entry = () => entryFor(id);
+            const available = () => {
+              const current = entry();
+              return current?.kind === 'available' ? current.preset : null;
+            };
+            return (
+              <li>
+                <Show
+                  when={available() !== null}
+                  fallback={
+                    <Show when={entry()}>
+                      {unavailable => (
+                        <UnavailablePresetCard
+                          entry={unavailable()}
+                          dispatch={props.dispatch}
+                        />
+                      )}
+                    </Show>
+                  }
+                >
                   <PresetCard
-                    preset={preset()}
+                    preset={available()!}
                     presets={availablePresets(props.presets)}
-                    dirty={props.dirtyPresetId === preset().id}
-                    loaded={props.loadedPresetId === preset().id}
+                    dirty={props.dirtyPresetId === id}
+                    loaded={props.loadedPresetId === id}
                     canSave={
                       props.canSave &&
-                      preset().filterId === props.selectedFilterId
+                      available()!.filterId === props.selectedFilterId
                     }
-                    otherFilter={preset().filterId !== props.selectedFilterId}
+                    otherFilter={
+                      available()!.filterId !== props.selectedFilterId
+                    }
                     canLoad={props.canLoad}
                     dispatch={props.dispatch}
                   />
-                )}
-              </Show>
-            </li>
-          )}
+                </Show>
+              </li>
+            );
+          }}
         </For>
       </ul>
     </Show>
@@ -159,6 +177,18 @@ interface PresetCardProps {
 
 function PresetCard(props: PresetCardProps) {
   const [name, setName] = createSignal(props.preset.name);
+  let syncedName = props.preset.name;
+
+  createEffect(
+    () => props.preset.name,
+    savedName => {
+      if (savedName !== syncedName) {
+        syncedName = savedName;
+        setName(savedName);
+      }
+    },
+  );
+
   const taken = () =>
     isTherapyPresetNameTaken(name(), props.presets, props.preset.id);
   const renamed = () =>

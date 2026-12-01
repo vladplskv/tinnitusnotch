@@ -11,6 +11,7 @@ import {
   FrequencyNudges,
   ListenKey,
   createFrequencyControl,
+  createFrequencyFader,
   displayedFrequency,
   faderFromHz,
   haptic,
@@ -272,6 +273,7 @@ function Listen(props: WorkspaceProps) {
 
 function Tuner(props: WorkspaceProps) {
   const limiter = createFrequencyControl(props.dispatch);
+  const fader = createFrequencyFader(() => displayedFrequency(props), limiter);
   return (
     <div class="fw-coach-tuner">
       <Fader
@@ -283,8 +285,8 @@ function Tuner(props: WorkspaceProps) {
         detents={10}
         ticks={FREQUENCY_TICKS}
         disabled={!props.snapshot.capabilities.canEdit}
-        onInput={value => limiter.preview(hzFromFader(value))}
-        onCommit={value => limiter.commit(hzFromFader(value))}
+        onInput={fader.onInput}
+        onCommit={fader.onCommit}
       />
       <FrequencyNudges
         frequencyHz={props.session.tinnitusMatch.frequencyHz}

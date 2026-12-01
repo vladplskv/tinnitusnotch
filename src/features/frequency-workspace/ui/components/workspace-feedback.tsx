@@ -69,9 +69,13 @@ interface ConfirmationPanelProps {
 }
 
 export function ConfirmationPanel(props: ConfirmationPanelProps) {
+  let deletedPreset = false;
+
   const handleClose = (returnValue: unknown) => {
     const confirmation = props.confirmation;
     if (!confirmation) return;
+    deletedPreset =
+      confirmation.kind === 'delete-preset' && returnValue === 'confirm';
 
     if (confirmation.kind === 'am-projection' && returnValue === 'confirm') {
       props.dispatch({
@@ -131,6 +135,11 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
     });
   };
 
+  const isDestructive = (confirmation: PendingWorkspaceConfirmation) =>
+    confirmation.kind === 'reset-local-data' ||
+    confirmation.kind === 'delete-preset' ||
+    confirmation.kind === 'discard-preset-edits';
+
   return (
     <Show when={props.confirmation}>
       {confirmation => (
@@ -141,7 +150,21 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
           }}
         >
           <AlertDialogBackdrop class="fw-dialog-backdrop" />
-          <AlertDialogContent class="fw-dialog">
+          <AlertDialogContent
+            class="fw-dialog"
+            initialFocus={
+              isDestructive(confirmation()) ? '[data-dialog-cancel]' : 'auto'
+            }
+            finalFocus={() => {
+              if (!deletedPreset) return undefined;
+              deletedPreset = false;
+              return (
+                document.querySelector<HTMLElement>(
+                  '[role="dialog"] #sheet-preset-name, [role="dialog"] button',
+                ) ?? undefined
+              );
+            }}
+          >
             <div class="fw-dialog__body">
               <Show
                 when={
@@ -297,6 +320,7 @@ function CancelButton() {
   return (
     <AlertDialogClose
       value="cancel"
+      data-dialog-cancel=""
       render={closeProps => (
         <Button {...closeProps} variant="ghost">
           Отмена

@@ -32,6 +32,7 @@ import {
   ListenKey,
   Rocker,
   createFrequencyControl,
+  createFrequencyFader,
   displayedFrequency,
   faderFromHz,
   hzFromFader,
@@ -101,6 +102,7 @@ export function ScreenModule(
 
 export function FrequencyModule(props: WorkspaceProps) {
   const limiter = createFrequencyControl(props.dispatch);
+  const fader = createFrequencyFader(() => displayedFrequency(props), limiter);
   const caps = () => props.snapshot.capabilities;
   return (
     <section
@@ -125,8 +127,8 @@ export function FrequencyModule(props: WorkspaceProps) {
         detents={10}
         ticks={FREQUENCY_TICKS}
         disabled={!caps().canEdit}
-        onInput={value => limiter.preview(hzFromFader(value))}
-        onCommit={value => limiter.commit(hzFromFader(value))}
+        onInput={fader.onInput}
+        onCommit={fader.onCommit}
       />
       <div class="fw-freq__keys">
         <ListenKey

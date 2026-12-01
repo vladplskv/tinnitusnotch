@@ -961,6 +961,10 @@ body {
   height: var(--cap-h);
   padding-inline: calc(var(--cap-w) / 2);
   align-items: center;
+  touch-action: pan-y;
+}
+
+.fw-fader__control[data-touch-dragging] {
   touch-action: none;
 }
 
@@ -1014,7 +1018,7 @@ body {
     box-shadow 120ms ease;
 }
 
-.fw-fader__thumb[data-dragging] {
+.fw-fader__thumb:is([data-dragging], [data-touch-dragging]) {
   translate: 0 2px;
   box-shadow:
     0 2px 0 #050505,

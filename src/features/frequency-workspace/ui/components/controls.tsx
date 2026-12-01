@@ -26,8 +26,9 @@ import {
   SliderIndicator,
   SliderThumb,
   SliderTrack,
+  createSliderController,
 } from '@ui-sdk/solid/slider';
-import { For, Show, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
 
 export interface WorkspaceProps {
   readonly snapshot: WorkspaceSnapshot;
@@ -173,13 +174,47 @@ interface FaderProps {
   readonly ticks?: readonly { readonly at: number; readonly label?: string }[];
   readonly fill?: boolean;
   readonly disabled?: boolean;
-  readonly onInput: (value: number) => void;
+  readonly onInput: (value: number, stepDirection?: -1 | 0 | 1) => void;
   readonly onCommit: (value: number) => void;
 }
 
 export function Fader(props: FaderProps) {
   const resolution = () => props.resolution ?? 100;
+  const currentRaw = () => Math.round(clamp01(props.value) * resolution());
+  const controller = createSliderController<number>();
+  const [activeRaw, setActiveRaw] = createSignal<number | null>(null);
+  const [touchDragging, setTouchDragging] = createSignal(false);
+  const displayedRaw = () => activeRaw() ?? currentRaw();
+  let trackElement: HTMLDivElement | undefined;
   let lastDetent = -1;
+  let lastTouchRaw = Number.NaN;
+  let clearPointerEnd: (() => void) | null = null;
+  let touchPointer: {
+    readonly id: number;
+    readonly startX: number;
+    readonly startY: number;
+  } | null = null;
+
+  const stopWatchingPointerEnd = () => {
+    clearPointerEnd?.();
+    clearPointerEnd = null;
+  };
+
+  const watchPointerEnd = () => {
+    if (clearPointerEnd || typeof window === 'undefined') return;
+    const handleEnd = () => {
+      stopWatchingPointerEnd();
+      setActiveRaw(null);
+    };
+    window.addEventListener('pointerup', handleEnd);
+    window.addEventListener('pointercancel', handleEnd);
+    clearPointerEnd = () => {
+      window.removeEventListener('pointerup', handleEnd);
+      window.removeEventListener('pointercancel', handleEnd);
+    };
+  };
+
+  onCleanup(stopWatchingPointerEnd);
 
   const toUnit = (raw: number) => clamp01(raw / resolution());
 
@@ -192,24 +227,71 @@ export function Fader(props: FaderProps) {
     }
   };
 
+  const rawAt = (clientX: number) => {
+    const rect = trackElement?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return currentRaw();
+    return Math.round(
+      clamp01((clientX - rect.left) / rect.width) * resolution(),
+    );
+  };
+
+  const finishTouch = (event: PointerEvent, commit: boolean) => {
+    if (!touchPointer || touchPointer.id !== event.pointerId) return;
+    touchPointer = null;
+    if (!touchDragging()) return;
+    setTouchDragging(false);
+    const raw = rawAt(event.clientX);
+    if (raw !== lastTouchRaw) {
+      lastTouchRaw = raw;
+      controller.setValue(raw);
+    }
+    if (commit) props.onCommit(toUnit(raw));
+  };
+
   return (
     <Slider
       class="fw-fader"
       data-fill={props.fill ? 'true' : undefined}
+      controller={controller}
       min={0}
       max={resolution()}
       step={1}
-      value={Math.round(clamp01(props.value) * resolution())}
+      value={displayedRaw()}
       disabled={props.disabled}
       format={raw =>
-        props.formatValue ? props.formatValue(toUnit(raw)) : props.valueText
+        raw === currentRaw()
+          ? props.valueText
+          : props.formatValue
+            ? props.formatValue(toUnit(raw))
+            : props.valueText
       }
-      onValueChange={raw => {
+      onValueChange={(raw, details) => {
+        const prev = displayedRaw();
+        if (
+          details.reason === 'drag' ||
+          details.reason === 'track-press' ||
+          details.reason === 'step-key'
+        ) {
+          setActiveRaw(raw);
+          if (details.reason !== 'step-key') watchPointerEnd();
+        }
         const unit = toUnit(raw);
         buzzDetent(unit);
-        props.onInput(unit);
+        const stepDirection: -1 | 0 | 1 =
+          details.reason === 'step-key'
+            ? raw > prev
+              ? 1
+              : raw < prev
+                ? -1
+                : 0
+            : 0;
+        props.onInput(unit, stepDirection);
       }}
-      onValueCommit={raw => props.onCommit(toUnit(raw))}
+      onValueCommit={raw => {
+        stopWatchingPointerEnd();
+        setActiveRaw(null);
+        props.onCommit(toUnit(raw));
+      }}
     >
       <div class="fw-fader__scale" aria-hidden="true">
         <For each={props.ticks ?? []}>
@@ -232,12 +314,63 @@ export function Fader(props: FaderProps) {
           )}
         </For>
       </div>
-      <SliderControl class="fw-fader__control">
-        <SliderTrack class="fw-fader__track">
+      <SliderControl
+        class="fw-fader__control"
+        data-touch-dragging={touchDragging() ? '' : undefined}
+        render={controlProps => <div {...controlProps} style={undefined} />}
+        onKeyUp={() => setActiveRaw(null)}
+        onFocusOut={() => setActiveRaw(null)}
+        onPointerDown={event => {
+          if (
+            props.disabled ||
+            event.pointerType === 'mouse' ||
+            event.button !== 0
+          ) {
+            return;
+          }
+          // Skip immediate press-to-seek on touch so vertical swipes still scroll the page.
+          event.preventDefault();
+          if (touchPointer) return;
+          touchPointer = {
+            id: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+          };
+          lastTouchRaw = Number.NaN;
+        }}
+        onPointerMove={event => {
+          if (!touchPointer || touchPointer.id !== event.pointerId) return;
+          if (!touchDragging()) {
+            const deltaX = Math.abs(event.clientX - touchPointer.startX);
+            const deltaY = Math.abs(event.clientY - touchPointer.startY);
+            if (deltaX <= 8 || deltaX <= deltaY) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            setTouchDragging(true);
+          }
+          event.preventDefault();
+          const raw = rawAt(event.clientX);
+          if (raw !== lastTouchRaw) {
+            lastTouchRaw = raw;
+            controller.setValue(raw);
+          }
+        }}
+        onPointerUp={event => finishTouch(event, true)}
+        onPointerCancel={event => finishTouch(event, true)}
+      >
+        <SliderTrack
+          class="fw-fader__track"
+          ref={element => {
+            trackElement = element;
+          }}
+        >
           <Show when={props.fill}>
             <SliderIndicator class="fw-fader__indicator" />
           </Show>
-          <SliderThumb class="fw-fader__thumb" aria-label={props.label} />
+          <SliderThumb
+            class="fw-fader__thumb"
+            data-touch-dragging={touchDragging() ? '' : undefined}
+            aria-label={props.label}
+          />
         </SliderTrack>
       </SliderControl>
     </Slider>
@@ -283,6 +416,38 @@ export const faderFromHz = (frequencyHz: number) =>
 export const hzFromFader = (value: number) =>
   hzFromSliderPosition(value * 1_000);
 
+export function frequencyFromFaderInput(
+  currentHz: number,
+  unit: number,
+  stepDirection: -1 | 0 | 1 = 0,
+): number {
+  const mapped = hzFromFader(unit);
+  if (stepDirection > 0 && mapped <= currentHz) return clampHz(currentHz + 1);
+  if (stepDirection < 0 && mapped >= currentHz) return clampHz(currentHz - 1);
+  return mapped;
+}
+
+export function createFrequencyFader(
+  displayedHz: () => number,
+  limiter: ReturnType<typeof createFrequencyControl>,
+) {
+  let steppedHz: number | null = null;
+  return {
+    onInput(unit: number, stepDirection: -1 | 0 | 1 = 0) {
+      const baseHz =
+        stepDirection !== 0 ? (steppedHz ?? displayedHz()) : displayedHz();
+      const nextHz = frequencyFromFaderInput(baseHz, unit, stepDirection);
+      steppedHz = stepDirection !== 0 ? nextHz : null;
+      limiter.preview(nextHz);
+    },
+    onCommit(unit: number) {
+      const nextHz = steppedHz ?? hzFromFader(unit);
+      steppedHz = null;
+      limiter.commit(nextHz);
+    },
+  };
+}
+
 interface RockerProps<T extends string> {
   readonly label: string;
   readonly value: T;
@@ -297,8 +462,12 @@ interface RockerProps<T extends string> {
 }
 
 export function Rocker<T extends string>(props: RockerProps<T>) {
+  const optionValues = createMemo(() => props.options.map(o => o.value));
+  const optionFor = (value: T) =>
+    props.options.find(option => option.value === value);
+
   return (
-    <SegmentedControl
+    <SegmentedControl<T>
       class="fw-rocker"
       aria-label={props.label}
       orientation={props.orientation}
@@ -307,18 +476,21 @@ export function Rocker<T extends string>(props: RockerProps<T>) {
       onValueChange={next => {
         if (next === null || next === props.value) return;
         haptic(10);
-        props.onChange(next as T);
+        props.onChange(next);
       }}
     >
-      <For each={props.options}>
-        {option => (
-          <SegmentedControlItem value={option.value} class="fw-rocker__side">
-            <span class="fw-rocker__label">{option.label}</span>
-            <Show when={option.hint}>
-              <span class="fw-rocker__hint">{option.hint}</span>
-            </Show>
-          </SegmentedControlItem>
-        )}
+      <For each={optionValues()}>
+        {value => {
+          const option = () => optionFor(value);
+          return (
+            <SegmentedControlItem value={value} class="fw-rocker__side">
+              <span class="fw-rocker__label">{option()?.label}</span>
+              <Show when={option()?.hint}>
+                <span class="fw-rocker__hint">{option()?.hint}</span>
+              </Show>
+            </SegmentedControlItem>
+          );
+        }}
       </For>
     </SegmentedControl>
   );
