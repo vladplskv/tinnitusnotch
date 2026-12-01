@@ -119,6 +119,7 @@ export interface WorkspaceSnapshot {
 
 export type WorkspaceIntent =
   | { readonly type: 'preview-frequency'; readonly frequencyHz: number }
+  | { readonly type: 'cancel-frequency-preview' }
   | { readonly type: 'commit-frequency'; readonly frequencyHz: number }
   | { readonly type: 'set-tinnitus-type'; readonly value: TinnitusType }
   | {

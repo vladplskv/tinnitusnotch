@@ -33,6 +33,14 @@ test.describe('ui-sdk workspace components', () => {
 
     await page.keyboard.down('ArrowRight');
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
+    await expect(freqSlider).toHaveValue('7');
+    await page.keyboard.down('ArrowRight');
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '22\u00a0Гц');
+    await expect(freqSlider).toHaveValue('14');
+    await page.keyboard.down('ArrowLeft');
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
+    await expect(freqSlider).toHaveValue('7');
+    await page.keyboard.up('ArrowLeft');
     await page.keyboard.up('ArrowRight');
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
 
@@ -196,6 +204,29 @@ test.describe('ui-sdk workspace components', () => {
     await page.mouse.up();
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
 
+    const soundGroup = page.getByRole('radiogroup', { name: 'Звук терапии' });
+    await soundGroup.getByRole('radio', { name: /АМ-терапия/ }).click();
+    const amAlert = page.getByRole('alertdialog', {
+      name: 'Подтвердите рабочую полосу',
+    });
+    await expect(amAlert).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(amAlert).toBeHidden();
+
+    const amTrackBox = await freqTrack.boundingBox();
+    expect(amTrackBox).not.toBeNull();
+    const amTrackY = amTrackBox!.y + amTrackBox!.height / 2;
+    const amStartX = amTrackBox!.x + (amTrackBox!.width * startRaw) / 1000;
+    await page.mouse.move(amStartX, amTrackY);
+    await page.mouse.down();
+    await page.mouse.move(amStartX + 50, amTrackY, { steps: 4 });
+    await page.waitForTimeout(50);
+    await page.mouse.move(amStartX, amTrackY, { steps: 4 });
+    await page.mouse.up();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
+    await expect(amAlert).toBeHidden();
+    await soundGroup.getByRole('radio', { name: /Белый шум/ }).click();
+
     await page.mouse.move(startThumbX, trackY);
     await page.mouse.down();
     await page.mouse.move(startThumbX + 45, trackY, { steps: 3 });
@@ -324,7 +355,19 @@ test.describe('ui-sdk workspace components', () => {
       doc.presets = [
         {
           id: validPreset.id,
-          name: 'Будущий пресет',
+          name: 'Будущий пресет 1',
+          schemaVersion: 99,
+          filterId: 'future-filter',
+        },
+        {
+          id: validPreset.id,
+          name: 'Будущий пресет 2',
+          schemaVersion: 99,
+          filterId: 'future-filter',
+        },
+        {
+          id: `${validPreset.id}#1`,
+          name: 'Будущий пресет с суффиксом',
           schemaVersion: 99,
           filterId: 'future-filter',
         },
@@ -335,7 +378,11 @@ test.describe('ui-sdk workspace components', () => {
     await page.reload();
     await page.getByRole('button', { name: 'Пресеты' }).click();
     const collidedDialog = page.getByRole('dialog', { name: 'Пресеты' });
-    await expect(collidedDialog.getByText('Будущий пресет')).toBeVisible();
+    await expect(collidedDialog.getByText('Будущий пресет 1')).toBeVisible();
+    await expect(collidedDialog.getByText('Будущий пресет 2')).toBeVisible();
+    await expect(
+      collidedDialog.getByText('Будущий пресет с суффиксом'),
+    ).toBeVisible();
     await expect(
       collidedDialog.getByLabel('Название пресета «Вечер»'),
     ).toBeVisible();
@@ -537,6 +584,7 @@ render(() => <Harness />, document.getElementById('app')!);
 
 Object.assign(window, {
   __agent: agent,
+  __snapshot: () => workspace.getSnapshot(),
   __setApprove: (next: boolean) => {
     approveConfirm = next;
   },
@@ -669,6 +717,7 @@ Object.assign(window, {
         const noiseItem = itemLabels.find(label => label.startsWith('Шум'));
         return win.__agent.act({
           steps: [
+            { ref: 'Частота шума в ушах', action: 'setValue', args: [500] },
             { ref: 'Характер шума', action: 'setValue', args: [noiseItem] },
             { ref: 'Громкость приложения', action: 'setValue', args: [40] },
             { ref: 'Разделы', action: 'setValue', args: ['Тренер'] },
@@ -685,6 +734,18 @@ Object.assign(window, {
       await expect(
         page.getByRole('slider', { name: 'Громкость приложения' }),
       ).toHaveValue('40');
+      const agentWorkspace = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __snapshot: () => {
+              previewFrequencyHz: number | null;
+              session: { tinnitusMatch: { frequencyHz: number } } | null;
+            };
+          }
+        ).__snapshot(),
+      );
+      expect(agentWorkspace.previewFrequencyHz).toBeNull();
+      expect(agentWorkspace.session?.tinnitusMatch.frequencyHz).toBe(663);
     } finally {
       if (server) {
         await new Promise<void>(resolveClose =>

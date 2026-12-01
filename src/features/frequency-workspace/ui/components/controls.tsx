@@ -188,7 +188,10 @@ interface FaderProps {
   readonly ticks?: readonly { readonly at: number; readonly label?: string }[];
   readonly fill?: boolean;
   readonly disabled?: boolean;
-  readonly onInput: (value: number, stepDirection?: -1 | 0 | 1) => void;
+  readonly onInput: (
+    value: number,
+    stepDirection?: -1 | 0 | 1,
+  ) => number | void;
   readonly onCommit: (value: number) => void;
   readonly onCancel?: () => void;
 }
@@ -204,6 +207,7 @@ export function Fader(props: FaderProps) {
   let trackElement: HTMLDivElement | undefined;
   let lastDetent = -1;
   let lastTouchRaw = Number.NaN;
+  let applyingTouchValue = false;
   let interactionStartRaw: number | null = null;
   let disposed = false;
   let clearPointerEnd: (() => void) | null = null;
@@ -256,6 +260,15 @@ export function Fader(props: FaderProps) {
 
   const toUnit = (raw: number) => clamp01(raw / resolution());
 
+  const applyTouchValue = (raw: number) => {
+    applyingTouchValue = true;
+    try {
+      controller.setValue(raw);
+    } finally {
+      applyingTouchValue = false;
+    }
+  };
+
   const buzzDetent = (unit: number) => {
     if (!props.detents) return;
     const detent = Math.floor(unit * props.detents);
@@ -281,7 +294,7 @@ export function Fader(props: FaderProps) {
     const raw = rawAt(event.clientX);
     if (raw !== lastTouchRaw) {
       lastTouchRaw = raw;
-      controller.setValue(raw);
+      applyTouchValue(raw);
     }
     if (commit) props.onCommit(toUnit(raw));
   };
@@ -304,17 +317,7 @@ export function Fader(props: FaderProps) {
             : props.valueText
       }
       onValueChange={(raw, details) => {
-        const prev = displayedRaw();
-        if (
-          details.reason === 'drag' ||
-          details.reason === 'track-press' ||
-          details.reason === 'step-key'
-        ) {
-          if (activeRaw() === null) interactionStartRaw = prev;
-          setActiveRaw(raw);
-          setActiveReason(details.reason);
-          if (details.reason !== 'step-key') watchPointerEnd();
-        }
+        const prev = controller.getValue() ?? displayedRaw();
         const unit = toUnit(raw);
         buzzDetent(unit);
         const discreteStep =
@@ -327,9 +330,26 @@ export function Fader(props: FaderProps) {
               ? -1
               : 0
           : 0;
-        props.onInput(unit, stepDirection);
-        // Controlled sliders sync props asynchronously, so commit single-shot SR adjustments here.
-        if (details.reason === 'accessibility-adjust') {
+        const resolvedUnit = props.onInput(unit, stepDirection);
+        if (
+          details.reason === 'drag' ||
+          details.reason === 'track-press' ||
+          details.reason === 'step-key'
+        ) {
+          if (activeRaw() === null) interactionStartRaw = prev;
+          const nextRaw =
+            details.reason === 'step-key' && typeof resolvedUnit === 'number'
+              ? Math.round(clamp01(resolvedUnit) * resolution())
+              : raw;
+          setActiveRaw(nextRaw);
+          setActiveReason(details.reason);
+          if (details.reason !== 'step-key') watchPointerEnd();
+        }
+        // Controlled sliders sync props asynchronously; commit single-shot adjustments and agent calls here.
+        if (
+          details.reason === 'accessibility-adjust' ||
+          (details.reason === 'imperative' && !applyingTouchValue)
+        ) {
           props.onCommit(unit);
         }
       }}
@@ -402,7 +422,7 @@ export function Fader(props: FaderProps) {
           const raw = rawAt(event.clientX);
           if (raw !== lastTouchRaw) {
             lastTouchRaw = raw;
-            controller.setValue(raw);
+            applyTouchValue(raw);
           }
         }}
         onPointerUp={event => finishTouch(event, true)}
@@ -479,7 +499,7 @@ export function frequencyFromFaderInput(
 }
 
 export function createFrequencyFader(
-  props: Pick<WorkspaceProps, 'snapshot' | 'session'>,
+  props: Pick<WorkspaceProps, 'snapshot' | 'session' | 'dispatch'>,
   limiter: ReturnType<typeof createFrequencyControl>,
 ) {
   const [steppedHz, setSteppedHz] = createSignal<number | null>(null);
@@ -504,6 +524,7 @@ export function createFrequencyFader(
       const nextHz = frequencyFromFaderInput(baseHz, unit, stepDirection);
       updateSteppedHz(stepDirection !== 0 ? nextHz : null);
       limiter.preview(nextHz);
+      return faderFromHz(nextHz);
     },
     onCommit(unit: number) {
       const nextHz = pendingSteppedHz ?? hzFromFader(unit);
@@ -514,7 +535,7 @@ export function createFrequencyFader(
       updateSteppedHz(null);
       limiter.dispose();
       if (props.snapshot.previewFrequencyHz !== null) {
-        limiter.commit(props.session.tinnitusMatch.frequencyHz);
+        props.dispatch({ type: 'cancel-frequency-preview' });
       }
     },
   };

@@ -259,6 +259,7 @@ function NotchWidthField(props: {
           const nextQ = qFromWidthInput(baseQ, value, stepDirection);
           updateSteppedQ(stepDirection !== 0 ? nextQ : null);
           props.onChange(nextQ);
+          return widthFromQ(nextQ);
         }}
         onCommit={value => {
           const nextQ = pendingSteppedQ ?? qFromWidth(value);

@@ -28,13 +28,11 @@ function keyedPresetEntries(entries: readonly WorkspacePresetEntry[]) {
   const keys: string[] = [];
   const byKey = new Map<string, WorkspacePresetEntry>();
   for (const entry of entries) {
-    const base =
-      entry.kind === 'available'
-        ? `available:${entry.preset.id}`
-        : `unavailable:${entry.id}`;
+    const id = entry.kind === 'available' ? entry.preset.id : entry.id;
+    const base = JSON.stringify([entry.kind, id]);
     const seen = counts.get(base) ?? 0;
     counts.set(base, seen + 1);
-    const key = seen === 0 ? base : `${base}#${seen}`;
+    const key = JSON.stringify([entry.kind, id, seen]);
     keys.push(key);
     byKey.set(key, entry);
   }

@@ -669,6 +669,12 @@ export function createFrequencyWorkspace(
         }
         return;
       }
+      case 'cancel-frequency-preview':
+        if (!documentState || previewFrequencyHz === null) return;
+        previewFrequencyHz = null;
+        applyLiveSession(documentState.session);
+        publish();
+        return;
       case 'commit-frequency':
         previewFrequencyHz = null;
         applySession({
