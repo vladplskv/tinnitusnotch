@@ -303,16 +303,17 @@ export function Fader(props: FaderProps) {
     }
   };
 
-  const rawAt = (clientX: number) => {
+  const unclampedRawAt = (clientX: number) => {
     const rect = trackElement?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return currentRaw();
-    return Math.round(
-      clamp01((clientX - rect.left) / rect.width) * resolution(),
-    );
+    return Math.round(((clientX - rect.left) / rect.width) * resolution());
   };
 
   const touchRawAt = (clientX: number, offset: number) =>
-    Math.min(resolution(), Math.max(0, rawAt(clientX) - offset));
+    Math.min(resolution(), Math.max(0, unclampedRawAt(clientX) - offset));
+
+  const isPointerReason = (reason: string | null) =>
+    reason === 'drag' || reason === 'track-press';
 
   const finishTouch = (event: PointerEvent, commit: boolean) => {
     if (!touchPointer || touchPointer.id !== event.pointerId) return;
@@ -350,6 +351,15 @@ export function Fader(props: FaderProps) {
             : props.valueText
       }
       onValueChange={(raw, details) => {
+        const owner = activeReason();
+        if (
+          ((isPointerReason(owner) || touchDragging()) &&
+            details.reason === 'step-key') ||
+          (owner === 'step-key' && isPointerReason(details.reason))
+        ) {
+          details.cancel();
+          return;
+        }
         const prev = controller.getValue() ?? displayedRaw();
         const unit = toUnit(raw);
         buzzDetent(unit);
@@ -393,6 +403,14 @@ export function Fader(props: FaderProps) {
         }
       }}
       onValueCommit={(raw, details) => {
+        const owner = activeReason();
+        if (
+          ((isPointerReason(owner) || touchDragging()) &&
+            details.reason === 'step-key') ||
+          (owner === 'step-key' && isPointerReason(details.reason))
+        ) {
+          return;
+        }
         stopWatchingPointerEnd();
         interactionStartRaw = null;
         setActiveRaw(null);
@@ -428,7 +446,7 @@ export function Fader(props: FaderProps) {
             startX: event.clientX,
             startY: event.clientY,
             startRaw,
-            offset: pressedThumb ? rawAt(event.clientX) - startRaw : 0,
+            offset: pressedThumb ? unclampedRawAt(event.clientX) - startRaw : 0,
           };
           lastTouchRaw = Number.NaN;
         }}

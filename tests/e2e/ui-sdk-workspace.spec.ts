@@ -220,7 +220,12 @@ test.describe('ui-sdk workspace components', () => {
     await page.mouse.move(amStartX, amTrackY);
     await page.mouse.down();
     await page.mouse.move(amStartX + 50, amTrackY, { steps: 4 });
-    await page.waitForTimeout(50);
+    await expect(freqSlider).not.toHaveAttribute(
+      'aria-valuetext',
+      '500\u00a0Гц',
+    );
+    await page.keyboard.press('ArrowRight');
+    await expect(amAlert).toBeHidden();
     await page.mouse.move(amStartX, amTrackY, { steps: 4 });
     await page.mouse.up();
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
@@ -587,6 +592,65 @@ test.describe('ui-sdk workspace components', () => {
         '500\u00a0Гц',
       );
       await expect(amAlert).toBeHidden();
+
+      const reloadedTrackBox = await page
+        .locator('.fw-freq .fw-fader__track')
+        .boundingBox();
+      expect(reloadedTrackBox).not.toBeNull();
+      const rightPastX = reloadedTrackBox!.x + reloadedTrackBox!.width + 24;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: touchStartX, y: touchBackY, id: 4 }],
+      });
+      for (let step = 1; step <= 6; step += 1) {
+        const x = touchStartX + ((rightPastX - touchStartX) * step) / 6;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: touchBackY, id: 4 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await expect(reloadedSlider).toHaveValue('1000');
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '22\u00a0кГц',
+      );
+      if (await amAlert.isVisible()) {
+        await page.keyboard.press('Escape');
+        await expect(amAlert).toBeHidden();
+      }
+
+      const maxThumbBox = await reloadedThumb.boundingBox();
+      expect(maxThumbBox).not.toBeNull();
+      const leftGrabX = maxThumbBox!.x + maxThumbBox!.width / 2 - 8;
+      const leftPastX = reloadedTrackBox!.x - 24;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: leftGrabX, y: touchBackY, id: 5 }],
+      });
+      for (let step = 1; step <= 6; step += 1) {
+        const x = leftGrabX + ((leftPastX - leftGrabX) * step) / 6;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: touchBackY, id: 5 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await expect(reloadedSlider).toHaveValue('0');
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '20\u00a0Гц',
+      );
+      if (await amAlert.isVisible()) {
+        await page.keyboard.press('Escape');
+        await expect(amAlert).toBeHidden();
+      }
 
       await page.getByRole('button', { name: 'Пресеты' }).click();
       const dialog = page.getByRole('dialog', { name: 'Пресеты' });
