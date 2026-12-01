@@ -964,10 +964,6 @@ body {
   touch-action: pan-y;
 }
 
-.fw-fader__control[data-touch-dragging] {
-  touch-action: none;
-}
-
 .fw-fader__control::before {
   position: absolute;
   top: 50%;

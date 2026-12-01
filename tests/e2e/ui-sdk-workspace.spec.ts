@@ -31,13 +31,53 @@ test.describe('ui-sdk workspace components', () => {
     await expect(freqSlider).toHaveValue('0');
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '20\u00a0Гц');
 
-    await page.keyboard.press('ArrowRight');
+    await page.keyboard.down('ArrowRight');
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
+    await page.keyboard.up('ArrowRight');
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
 
+    await page.reload();
+    const reloadedFreqSlider = page.getByRole('slider', {
+      name: 'Частота шума в ушах',
+    });
+    await expect(reloadedFreqSlider).toHaveAttribute(
+      'aria-valuetext',
+      '21\u00a0Гц',
+    );
+
+    await reloadedFreqSlider.focus();
+    await page.keyboard.press('Home');
+    await expect(reloadedFreqSlider).toHaveAttribute(
+      'aria-valuetext',
+      '20\u00a0Гц',
+    );
+    await reloadedFreqSlider.evaluate(el => {
+      const input = el as HTMLInputElement;
+      input.value = '1';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(reloadedFreqSlider).toHaveAttribute(
+      'aria-valuetext',
+      '21\u00a0Гц',
+    );
     await page.reload();
     await expect(
       page.getByRole('slider', { name: 'Частота шума в ушах' }),
     ).toHaveAttribute('aria-valuetext', '21\u00a0Гц');
+
+    const notchSlider = page.getByRole('slider', { name: 'Ширина выреза' });
+    await notchSlider.focus();
+    await page.keyboard.press('End');
+    await expect(notchSlider).toHaveValue('100');
+    await page.keyboard.press('ArrowLeft');
+    await expect
+      .poll(async () => Number(await notchSlider.inputValue()))
+      .toBeLessThan(100);
+    const afterFirstNarrow = Number(await notchSlider.inputValue());
+    await page.keyboard.press('ArrowLeft');
+    await expect
+      .poll(async () => Number(await notchSlider.inputValue()))
+      .toBeLessThan(afterFirstNarrow);
 
     const soundTypeGroup = page.getByRole('radiogroup', {
       name: 'Характер шума',
@@ -138,6 +178,33 @@ test.describe('ui-sdk workspace components', () => {
     await page.reload();
     await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
 
+    const freqTrack = page.locator('.fw-freq .fw-fader__track');
+    await freqTrack.evaluate(el =>
+      el.scrollIntoView({ block: 'center', inline: 'center' }),
+    );
+    const trackBox = await freqTrack.boundingBox();
+    expect(trackBox).not.toBeNull();
+    const startRaw = Number(await freqSlider.inputValue());
+    const trackY = trackBox!.y + trackBox!.height / 2;
+    const startThumbX = trackBox!.x + (trackBox!.width * startRaw) / 1000;
+
+    await page.mouse.move(startThumbX, trackY);
+    await page.mouse.down();
+    await page.mouse.move(startThumbX + 50, trackY, { steps: 4 });
+    await page.waitForTimeout(50);
+    await page.mouse.move(startThumbX, trackY, { steps: 4 });
+    await page.mouse.up();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', '500\u00a0Гц');
+
+    await page.mouse.move(startThumbX, trackY);
+    await page.mouse.down();
+    await page.mouse.move(startThumbX + 45, trackY, { steps: 3 });
+    await page.mouse.up();
+    const draggedText = await freqSlider.getAttribute('aria-valuetext');
+    expect(draggedText).not.toBe('500\u00a0Гц');
+    await page.reload();
+    await expect(freqSlider).toHaveAttribute('aria-valuetext', draggedText!);
+
     const listenButton = page.getByRole('button', { name: /Слушать/ });
     await listenButton.evaluate(el =>
       el.scrollIntoView({ block: 'center', inline: 'center' }),
@@ -155,7 +222,7 @@ test.describe('ui-sdk workspace components', () => {
     await expect(listenButton).toHaveAttribute('aria-pressed', 'false');
 
     const committedText = await freqSlider.getAttribute('aria-valuetext');
-    expect(committedText).not.toBe('500\u00a0Гц');
+    expect(committedText).not.toBe(draggedText);
 
     await page.reload();
     await expect(freqSlider).toHaveAttribute('aria-valuetext', committedText!);
@@ -248,6 +315,30 @@ test.describe('ui-sdk workspace components', () => {
     await presetsDialog.getByRole('button', { name: 'Закрыть' }).click();
     await expect(presetsDialog).toBeHidden();
     await expect(presetsTrigger).toBeFocused();
+
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+      if (!raw) throw new Error('Expected persisted workspace document');
+      const doc = JSON.parse(raw);
+      const validPreset = doc.presets[0];
+      doc.presets = [
+        {
+          id: validPreset.id,
+          name: 'Будущий пресет',
+          schemaVersion: 99,
+          filterId: 'future-filter',
+        },
+        validPreset,
+      ];
+      localStorage.setItem('tinnitusnotch.workspace.v1', JSON.stringify(doc));
+    });
+    await page.reload();
+    await page.getByRole('button', { name: 'Пресеты' }).click();
+    const collidedDialog = page.getByRole('dialog', { name: 'Пресеты' });
+    await expect(collidedDialog.getByText('Будущий пресет')).toBeVisible();
+    await expect(
+      collidedDialog.getByLabel('Название пресета «Вечер»'),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -374,6 +465,7 @@ test.describe('ui-sdk workspace components', () => {
       });
 
       await expect(freqSlider).not.toHaveValue(beforeValue);
+      await expect(freqSlider).toBeFocused();
       const draggedText = await freqSlider.getAttribute('aria-valuetext');
       expect(draggedText).not.toBe('3\u00a0кГц');
 

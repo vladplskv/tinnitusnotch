@@ -23,8 +23,23 @@ type AvailablePreset = Extract<
 const availablePresets = (entries: readonly WorkspacePresetEntry[]) =>
   entries.flatMap(entry => (entry.kind === 'available' ? [entry.preset] : []));
 
-const entryId = (entry: WorkspacePresetEntry) =>
-  entry.kind === 'available' ? entry.preset.id : entry.id;
+function keyedPresetEntries(entries: readonly WorkspacePresetEntry[]) {
+  const counts = new Map<string, number>();
+  const keys: string[] = [];
+  const byKey = new Map<string, WorkspacePresetEntry>();
+  for (const entry of entries) {
+    const base =
+      entry.kind === 'available'
+        ? `available:${entry.preset.id}`
+        : `unavailable:${entry.id}`;
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    const key = seen === 0 ? base : `${base}#${seen}`;
+    keys.push(key);
+    byKey.set(key, entry);
+  }
+  return { keys, byKey };
+}
 
 const NAME_TAKEN_TEXT = 'Пресет с таким названием уже есть.';
 
@@ -102,9 +117,8 @@ interface PresetListProps {
 }
 
 export function PresetList(props: PresetListProps) {
-  const entryIds = createMemo(() => props.presets.map(entryId));
-  const entryFor = (id: string) =>
-    props.presets.find(entry => entryId(entry) === id);
+  const keyed = createMemo(() => keyedPresetEntries(props.presets));
+  const rowKeys = createMemo(() => keyed().keys);
 
   return (
     <Show
@@ -117,9 +131,9 @@ export function PresetList(props: PresetListProps) {
       }
     >
       <ul class="fw-preset-list">
-        <For each={entryIds()}>
-          {id => {
-            const entry = () => entryFor(id);
+        <For each={rowKeys()}>
+          {key => {
+            const entry = () => keyed().byKey.get(key);
             const available = () => {
               const current = entry();
               return current?.kind === 'available' ? current.preset : null;
@@ -142,8 +156,8 @@ export function PresetList(props: PresetListProps) {
                   <PresetCard
                     preset={available()!}
                     presets={availablePresets(props.presets)}
-                    dirty={props.dirtyPresetId === id}
-                    loaded={props.loadedPresetId === id}
+                    dirty={props.dirtyPresetId === available()!.id}
+                    loaded={props.loadedPresetId === available()!.id}
                     canSave={
                       props.canSave &&
                       available()!.filterId === props.selectedFilterId

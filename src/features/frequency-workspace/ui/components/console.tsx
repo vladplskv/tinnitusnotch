@@ -21,7 +21,7 @@ import {
   formatHzShort,
 } from '../format';
 import { Toggle } from '@ui-sdk/solid/toggle';
-import { For, Match, Show, Switch } from 'solid-js';
+import { For, Match, Show, Switch, createSignal } from 'solid-js';
 import { AmBand, HearingCheckPanel, type HearingCheck } from './hearing-check';
 import {
   FREQUENCY_TICKS,
@@ -38,6 +38,7 @@ import {
   hzFromFader,
   octaveText,
   qFromWidth,
+  qFromWidthInput,
   widthFromQ,
   type WorkspaceProps,
 } from './controls';
@@ -102,7 +103,7 @@ export function ScreenModule(
 
 export function FrequencyModule(props: WorkspaceProps) {
   const limiter = createFrequencyControl(props.dispatch);
-  const fader = createFrequencyFader(() => displayedFrequency(props), limiter);
+  const fader = createFrequencyFader(props, limiter);
   const caps = () => props.snapshot.capabilities;
   return (
     <section
@@ -121,7 +122,7 @@ export function FrequencyModule(props: WorkspaceProps) {
       <Fader
         label="Частота шума в ушах"
         value={faderFromHz(displayedFrequency(props))}
-        valueText={formatHzShort(displayedFrequency(props))}
+        valueText={fader.valueText()}
         formatValue={value => formatHzShort(hzFromFader(value))}
         resolution={1_000}
         detents={10}
@@ -129,6 +130,7 @@ export function FrequencyModule(props: WorkspaceProps) {
         disabled={!caps().canEdit}
         onInput={fader.onInput}
         onCommit={fader.onCommit}
+        onCancel={fader.onCancel}
       />
       <div class="fw-freq__keys">
         <ListenKey
@@ -224,16 +226,23 @@ function NotchWidthField(props: {
   readonly disabled: boolean;
   readonly onChange: (q: number) => void;
 }) {
+  const [steppedQ, setSteppedQ] = createSignal<number | null>(null);
+  let pendingSteppedQ: number | null = null;
+  const displayedQ = () => steppedQ() ?? props.q;
+  const updateSteppedQ = (next: number | null) => {
+    pendingSteppedQ = next;
+    setSteppedQ(next);
+  };
   return (
     <div class="fw-module-field">
       <p class="fw-module-field__row">
         <span class="fw-module-field__label">Ширина выреза</span>
-        <span class="fw-module-field__value">{octaveText(props.q)}</span>
+        <span class="fw-module-field__value">{octaveText(displayedQ())}</span>
       </p>
       <Fader
         label="Ширина выреза"
         value={widthFromQ(props.q)}
-        valueText={octaveText(props.q)}
+        valueText={octaveText(displayedQ())}
         formatValue={value => octaveText(qFromWidth(value))}
         detents={8}
         ticks={[
@@ -244,8 +253,19 @@ function NotchWidthField(props: {
           { at: 1, label: 'широкий' },
         ]}
         disabled={props.disabled}
-        onInput={value => props.onChange(qFromWidth(value))}
-        onCommit={value => props.onChange(qFromWidth(value))}
+        onInput={(value, stepDirection = 0) => {
+          const baseQ =
+            stepDirection !== 0 ? (pendingSteppedQ ?? props.q) : props.q;
+          const nextQ = qFromWidthInput(baseQ, value, stepDirection);
+          updateSteppedQ(stepDirection !== 0 ? nextQ : null);
+          props.onChange(nextQ);
+        }}
+        onCommit={value => {
+          const nextQ = pendingSteppedQ ?? qFromWidth(value);
+          updateSteppedQ(null);
+          props.onChange(nextQ);
+        }}
+        onCancel={() => updateSteppedQ(null)}
       />
       <p class="fw-module-hint">
         Ширину можно тянуть и прямо на графике, за белые края выреза.

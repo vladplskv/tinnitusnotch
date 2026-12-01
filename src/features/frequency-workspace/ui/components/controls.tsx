@@ -90,6 +90,20 @@ export const widthFromQ = (q: number) =>
   Math.log(q / MAX_Q) / Math.log(MIN_Q / MAX_Q);
 export const qFromWidth = (width: number) =>
   Math.round(MAX_Q * (MIN_Q / MAX_Q) ** clamp01(width) * 100) / 100;
+export function qFromWidthInput(
+  currentQ: number,
+  width: number,
+  stepDirection: -1 | 0 | 1 = 0,
+): number {
+  const mapped = qFromWidth(width);
+  if (stepDirection > 0 && mapped >= currentQ) {
+    return Math.round(Math.max(MIN_Q, currentQ - 0.01) * 100) / 100;
+  }
+  if (stepDirection < 0 && mapped <= currentQ) {
+    return Math.round(Math.min(MAX_Q, currentQ + 0.01) * 100) / 100;
+  }
+  return mapped;
+}
 
 export const octaveText = (q: number) =>
   `${new Intl.NumberFormat('ru-RU', {
@@ -176,6 +190,7 @@ interface FaderProps {
   readonly disabled?: boolean;
   readonly onInput: (value: number, stepDirection?: -1 | 0 | 1) => void;
   readonly onCommit: (value: number) => void;
+  readonly onCancel?: () => void;
 }
 
 export function Fader(props: FaderProps) {
@@ -183,11 +198,14 @@ export function Fader(props: FaderProps) {
   const currentRaw = () => Math.round(clamp01(props.value) * resolution());
   const controller = createSliderController<number>();
   const [activeRaw, setActiveRaw] = createSignal<number | null>(null);
+  const [activeReason, setActiveReason] = createSignal<string | null>(null);
   const [touchDragging, setTouchDragging] = createSignal(false);
   const displayedRaw = () => activeRaw() ?? currentRaw();
   let trackElement: HTMLDivElement | undefined;
   let lastDetent = -1;
   let lastTouchRaw = Number.NaN;
+  let interactionStartRaw: number | null = null;
+  let disposed = false;
   let clearPointerEnd: (() => void) | null = null;
   let touchPointer: {
     readonly id: number;
@@ -200,12 +218,29 @@ export function Fader(props: FaderProps) {
     clearPointerEnd = null;
   };
 
+  const endInteraction = () => {
+    stopWatchingPointerEnd();
+    if (disposed) return;
+    const raw = activeRaw();
+    if (raw === null) return;
+    const start = interactionStartRaw;
+    interactionStartRaw = null;
+    setActiveRaw(null);
+    setActiveReason(null);
+    if (start !== null && raw === start) {
+      props.onCancel?.();
+    } else {
+      props.onCommit(toUnit(raw));
+    }
+  };
+
+  const scheduleKeyEnd = () => {
+    queueMicrotask(endInteraction);
+  };
+
   const watchPointerEnd = () => {
     if (clearPointerEnd || typeof window === 'undefined') return;
-    const handleEnd = () => {
-      stopWatchingPointerEnd();
-      setActiveRaw(null);
-    };
+    const handleEnd = () => endInteraction();
     window.addEventListener('pointerup', handleEnd);
     window.addEventListener('pointercancel', handleEnd);
     clearPointerEnd = () => {
@@ -214,7 +249,10 @@ export function Fader(props: FaderProps) {
     };
   };
 
-  onCleanup(stopWatchingPointerEnd);
+  onCleanup(() => {
+    disposed = true;
+    stopWatchingPointerEnd();
+  });
 
   const toUnit = (raw: number) => clamp01(raw / resolution());
 
@@ -259,7 +297,7 @@ export function Fader(props: FaderProps) {
       value={displayedRaw()}
       disabled={props.disabled}
       format={raw =>
-        raw === currentRaw()
+        activeReason() === 'step-key' || raw === currentRaw()
           ? props.valueText
           : props.formatValue
             ? props.formatValue(toUnit(raw))
@@ -272,24 +310,35 @@ export function Fader(props: FaderProps) {
           details.reason === 'track-press' ||
           details.reason === 'step-key'
         ) {
+          if (activeRaw() === null) interactionStartRaw = prev;
           setActiveRaw(raw);
+          setActiveReason(details.reason);
           if (details.reason !== 'step-key') watchPointerEnd();
         }
         const unit = toUnit(raw);
         buzzDetent(unit);
-        const stepDirection: -1 | 0 | 1 =
-          details.reason === 'step-key'
-            ? raw > prev
-              ? 1
-              : raw < prev
-                ? -1
-                : 0
-            : 0;
+        const discreteStep =
+          details.reason === 'step-key' ||
+          details.reason === 'accessibility-adjust';
+        const stepDirection: -1 | 0 | 1 = discreteStep
+          ? raw > prev
+            ? 1
+            : raw < prev
+              ? -1
+              : 0
+          : 0;
         props.onInput(unit, stepDirection);
+        // Controlled sliders sync props asynchronously, so commit single-shot SR adjustments here.
+        if (details.reason === 'accessibility-adjust') {
+          props.onCommit(unit);
+        }
       }}
-      onValueCommit={raw => {
+      onValueCommit={(raw, details) => {
         stopWatchingPointerEnd();
+        interactionStartRaw = null;
         setActiveRaw(null);
+        setActiveReason(null);
+        if (details.reason === 'accessibility-adjust') return;
         props.onCommit(toUnit(raw));
       }}
     >
@@ -316,10 +365,9 @@ export function Fader(props: FaderProps) {
       </div>
       <SliderControl
         class="fw-fader__control"
-        data-touch-dragging={touchDragging() ? '' : undefined}
         render={controlProps => <div {...controlProps} style={undefined} />}
-        onKeyUp={() => setActiveRaw(null)}
-        onFocusOut={() => setActiveRaw(null)}
+        onKeyUp={scheduleKeyEnd}
+        onFocusOut={scheduleKeyEnd}
         onPointerDown={event => {
           if (
             props.disabled ||
@@ -345,6 +393,9 @@ export function Fader(props: FaderProps) {
             const deltaY = Math.abs(event.clientY - touchPointer.startY);
             if (deltaX <= 8 || deltaX <= deltaY) return;
             event.currentTarget.setPointerCapture(event.pointerId);
+            event.currentTarget
+              .querySelector<HTMLElement>('[data-slot="slider-thumb-input"]')
+              ?.focus({ preventScroll: true });
             setTouchDragging(true);
           }
           event.preventDefault();
@@ -428,22 +479,43 @@ export function frequencyFromFaderInput(
 }
 
 export function createFrequencyFader(
-  displayedHz: () => number,
+  props: Pick<WorkspaceProps, 'snapshot' | 'session'>,
   limiter: ReturnType<typeof createFrequencyControl>,
 ) {
-  let steppedHz: number | null = null;
+  const [steppedHz, setSteppedHz] = createSignal<number | null>(null);
+  let pendingSteppedHz: number | null = null;
+  const displayedHz = () =>
+    props.snapshot.previewFrequencyHz ??
+    props.session.tinnitusMatch.frequencyHz;
+  const activeHz = () => steppedHz() ?? displayedHz();
+
+  const updateSteppedHz = (next: number | null) => {
+    pendingSteppedHz = next;
+    setSteppedHz(next);
+  };
+
   return {
+    valueText: () => formatHzShort(activeHz()),
     onInput(unit: number, stepDirection: -1 | 0 | 1 = 0) {
       const baseHz =
-        stepDirection !== 0 ? (steppedHz ?? displayedHz()) : displayedHz();
+        stepDirection !== 0
+          ? (pendingSteppedHz ?? displayedHz())
+          : displayedHz();
       const nextHz = frequencyFromFaderInput(baseHz, unit, stepDirection);
-      steppedHz = stepDirection !== 0 ? nextHz : null;
+      updateSteppedHz(stepDirection !== 0 ? nextHz : null);
       limiter.preview(nextHz);
     },
     onCommit(unit: number) {
-      const nextHz = steppedHz ?? hzFromFader(unit);
-      steppedHz = null;
+      const nextHz = pendingSteppedHz ?? hzFromFader(unit);
+      updateSteppedHz(null);
       limiter.commit(nextHz);
+    },
+    onCancel() {
+      updateSteppedHz(null);
+      limiter.dispose();
+      if (props.snapshot.previewFrequencyHz !== null) {
+        limiter.commit(props.session.tinnitusMatch.frequencyHz);
+      }
     },
   };
 }

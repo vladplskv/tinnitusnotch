@@ -273,13 +273,13 @@ function Listen(props: WorkspaceProps) {
 
 function Tuner(props: WorkspaceProps) {
   const limiter = createFrequencyControl(props.dispatch);
-  const fader = createFrequencyFader(() => displayedFrequency(props), limiter);
+  const fader = createFrequencyFader(props, limiter);
   return (
     <div class="fw-coach-tuner">
       <Fader
         label="Частота шума в ушах"
         value={faderFromHz(displayedFrequency(props))}
-        valueText={formatHzShort(displayedFrequency(props))}
+        valueText={fader.valueText()}
         formatValue={value => formatHzShort(hzFromFader(value))}
         resolution={1_000}
         detents={10}
@@ -287,6 +287,7 @@ function Tuner(props: WorkspaceProps) {
         disabled={!props.snapshot.capabilities.canEdit}
         onInput={fader.onInput}
         onCommit={fader.onCommit}
+        onCancel={fader.onCancel}
       />
       <FrequencyNudges
         frequencyHz={props.session.tinnitusMatch.frequencyHz}
