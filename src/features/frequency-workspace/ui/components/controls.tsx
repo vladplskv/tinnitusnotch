@@ -178,6 +178,17 @@ export const audibilityEntries = (session: TherapySession) =>
 
 export const HEARING_CORRECTIONS = ['a1', 'a2', 'c1', 'c2'] as const;
 
+const SLIDER_STEP_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+]);
+
 interface FaderProps {
   readonly label: string;
   readonly value: number;
@@ -215,6 +226,7 @@ export function Fader(props: FaderProps) {
     readonly id: number;
     readonly startX: number;
     readonly startY: number;
+    readonly startRaw: number;
   } | null = null;
 
   const stopWatchingPointerEnd = () => {
@@ -288,10 +300,15 @@ export function Fader(props: FaderProps) {
 
   const finishTouch = (event: PointerEvent, commit: boolean) => {
     if (!touchPointer || touchPointer.id !== event.pointerId) return;
+    const { startRaw } = touchPointer;
     touchPointer = null;
     if (!touchDragging()) return;
     setTouchDragging(false);
     const raw = rawAt(event.clientX);
+    if (raw === startRaw) {
+      props.onCancel?.();
+      return;
+    }
     if (raw !== lastTouchRaw) {
       lastTouchRaw = raw;
       applyTouchValue(raw);
@@ -386,7 +403,9 @@ export function Fader(props: FaderProps) {
       <SliderControl
         class="fw-fader__control"
         render={controlProps => <div {...controlProps} style={undefined} />}
-        onKeyUp={scheduleKeyEnd}
+        onKeyUp={event => {
+          if (SLIDER_STEP_KEYS.has(event.key)) scheduleKeyEnd();
+        }}
         onFocusOut={scheduleKeyEnd}
         onPointerDown={event => {
           if (
@@ -403,6 +422,7 @@ export function Fader(props: FaderProps) {
             id: event.pointerId,
             startX: event.clientX,
             startY: event.clientY,
+            startRaw: currentRaw(),
           };
           lastTouchRaw = Number.NaN;
         }}

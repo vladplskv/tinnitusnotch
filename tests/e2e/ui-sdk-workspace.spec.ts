@@ -521,6 +521,71 @@ test.describe('ui-sdk workspace components', () => {
         page.getByRole('slider', { name: 'Частота шума в ушах' }),
       ).toHaveAttribute('aria-valuetext', draggedText!);
 
+      await page.evaluate(() => {
+        const raw = localStorage.getItem('tinnitusnotch.workspace.v1');
+        if (!raw) throw new Error('Expected persisted workspace document');
+        const doc = JSON.parse(raw);
+        doc.session.tinnitusMatch.frequencyHz = 500;
+        localStorage.setItem('tinnitusnotch.workspace.v1', JSON.stringify(doc));
+      });
+      await page.reload();
+      const reloadedSlider = page.getByRole('slider', {
+        name: 'Частота шума в ушах',
+      });
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '500\u00a0Гц',
+      );
+      const soundGroup = page.getByRole('radiogroup', { name: 'Звук терапии' });
+      await soundGroup.getByRole('radio', { name: /АМ-терапия/ }).click();
+      const amAlert = page.getByRole('alertdialog', {
+        name: 'Подтвердите рабочую полосу',
+      });
+      await expect(amAlert).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(amAlert).toBeHidden();
+
+      const reloadedTrack = page.locator('.fw-freq .fw-fader__track');
+      await reloadedTrack.evaluate(el =>
+        el.scrollIntoView({ block: 'center', inline: 'center' }),
+      );
+      const trackBox = await reloadedTrack.boundingBox();
+      expect(trackBox).not.toBeNull();
+      const startRaw = Number(await reloadedSlider.inputValue());
+      const touchBackY = trackBox!.y + trackBox!.height / 2;
+      const touchStartX = trackBox!.x + (trackBox!.width * startRaw) / 1000;
+      const touchAwayX = touchStartX + 40;
+
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: touchStartX, y: touchBackY, id: 3 }],
+      });
+      for (let step = 1; step <= 4; step += 1) {
+        const x = touchStartX + ((touchAwayX - touchStartX) * step) / 4;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: touchBackY, id: 3 }],
+        });
+      }
+      await page.waitForTimeout(50);
+      for (let step = 1; step <= 4; step += 1) {
+        const x = touchAwayX + ((touchStartX - touchAwayX) * step) / 4;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x, y: touchBackY, id: 3 }],
+        });
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+
+      await expect(reloadedSlider).toHaveAttribute(
+        'aria-valuetext',
+        '500\u00a0Гц',
+      );
+      await expect(amAlert).toBeHidden();
+
       await page.getByRole('button', { name: 'Пресеты' }).click();
       const dialog = page.getByRole('dialog', { name: 'Пресеты' });
       await expect(dialog).toBeVisible();

@@ -370,6 +370,10 @@ describe('FrequencyWorkspace', () => {
     expect(workspace.getSnapshot().session?.tinnitusMatch.frequencyHz).toBe(
       savedHz,
     );
+    expect(dependencies.playback.intents.at(-1)).toMatchObject({
+      type: 'apply-live-session',
+      session: { tinnitusMatch: { frequencyHz: savedHz } },
+    });
 
     await workspace.dispose();
   });
