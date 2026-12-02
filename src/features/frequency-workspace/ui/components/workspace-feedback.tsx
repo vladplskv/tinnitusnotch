@@ -118,7 +118,7 @@ interface ConfirmationPanelProps {
 export function ConfirmationPanel(props: ConfirmationPanelProps) {
   let deletedPreset = false;
 
-  const handleClose = (returnValue: unknown) => {
+  const handleClose = (returnValue?: unknown) => {
     const confirmation = props.confirmation;
     if (!confirmation) return;
     deletedPreset =
@@ -158,6 +158,9 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
       {confirmation => (
         <AlertDialog
           open
+          onDismissAttempt={({ reason }) => {
+            if (reason === 'outside-press') handleClose();
+          }}
           onOpenChange={(open, details) => {
             if (!open) handleClose(details.returnValue);
           }}

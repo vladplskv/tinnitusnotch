@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
@@ -10,6 +10,16 @@ import { build } from 'vite';
 const projectRoot = resolve(import.meta.dirname, '../..');
 
 test.describe('ui-sdk workspace components', () => {
+  test('@smoke legacy bookmark opens the workspace with its query and fragment', async ({
+    page,
+  }) => {
+    await page.goto('/white-noise?from=bookmark#settings');
+    await expect(page).toHaveURL('/?from=bookmark#settings');
+    await expect(
+      page.getByRole('slider', { name: 'Частота шума в ушах' }),
+    ).toBeVisible();
+  });
+
   test('console controls, sliders, toggles, and segmented controls work with pointer and keyboard', async ({
     page,
   }) => {
@@ -142,7 +152,9 @@ test.describe('ui-sdk workspace components', () => {
       name: 'Подтвердите рабочую полосу',
     });
     await expect(amAlert).toBeVisible();
-    await page.keyboard.press('Escape');
+    await page
+      .locator('[data-slot="alert-dialog-backdrop"]')
+      .click({ position: { x: 2, y: 2 } });
     await expect(amAlert).toBeHidden();
 
     await page.getByRole('button', { name: 'Подтвердить полосу' }).click();
@@ -902,7 +914,7 @@ Object.assign(window, {
           const requestedPath =
             url.pathname === '/' ? '/index.html' : url.pathname;
           const filePath = resolve(outputDirectory, `.${requestedPath}`);
-          if (!filePath.startsWith(`${outputDirectory}/`)) {
+          if (!filePath.startsWith(`${outputDirectory}${sep}`)) {
             response.writeHead(403).end();
             return;
           }
