@@ -331,4 +331,50 @@ describe('FrequencyWorkspace', () => {
 
     await workspace.dispose();
   });
+
+  it('cancels frequency preview without saving or reopening dismissed AM confirmation', async () => {
+    const dependencies = testDependencies();
+    const workspace = createFrequencyWorkspace(dependencies);
+    await waitUntilReady(workspace);
+
+    workspace.dispatch({
+      type: 'select-filter',
+      filterId: 'decorrelating-am',
+    });
+    const confirmation = workspace.getSnapshot().pendingConfirmation;
+    expect(confirmation?.kind).toBe('am-projection');
+    if (!confirmation || confirmation.kind !== 'am-projection') return;
+    workspace.dispatch({
+      type: 'cancel-confirmation',
+      confirmationId: confirmation.id,
+    });
+    await vi.waitFor(() =>
+      expect(workspace.getSnapshot().persistence.status).toBe('saved'),
+    );
+    const savedRevision = workspace.getSnapshot().persistence.revision;
+    const savedHz = workspace.getSnapshot().session?.tinnitusMatch.frequencyHz;
+
+    workspace.dispatch({ type: 'preview-frequency', frequencyHz: 1_234 });
+    expect(workspace.getSnapshot().previewFrequencyHz).toBe(1_234);
+
+    workspace.dispatch({ type: 'cancel-frequency-preview' });
+    expect(workspace.getSnapshot()).toMatchObject({
+      previewFrequencyHz: null,
+      pendingConfirmation: null,
+      persistence: {
+        status: 'saved',
+        revision: savedRevision,
+        dirty: false,
+      },
+    });
+    expect(workspace.getSnapshot().session?.tinnitusMatch.frequencyHz).toBe(
+      savedHz,
+    );
+    expect(dependencies.playback.intents.at(-1)).toMatchObject({
+      type: 'apply-live-session',
+      session: { tinnitusMatch: { frequencyHz: savedHz } },
+    });
+
+    await workspace.dispose();
+  });
 });

@@ -1,9 +1,14 @@
 import {
+  BOOTING,
+  INITIAL_STATE,
+  canWrite,
+  dirtyPresetId,
+  projectWorkspace,
+} from './snapshot';
+import {
   applyTherapyPreset,
-  createTherapyPreset,
-  isSessionDirtyForPreset,
-  renameTherapyPreset,
-  replaceTherapyPresetSnapshot,
+  findAvailablePreset,
+  presetMetadata,
 } from '../model/preset';
 import {
   applySessionChange,
@@ -11,19 +16,15 @@ import {
   getTherapySessionReadiness,
   type TherapySessionChange,
 } from '../model/session';
-import type {
-  TherapyFilterDescription,
-  TherapyPreset,
-  TherapySession,
-} from '../model/types';
+import type { TherapySession } from '../model/types';
 import { createBrowserWorkspaceDocumentStore } from '../persistence/browser-workspace-document-store';
 import {
   createInitialWorkspaceDocument,
   decodeWorkspaceDocument,
   encodeWorkspaceDocument,
+  editDocumentPreset,
   removeWorkspaceDocumentPreset,
   restoreWorkspaceDocumentPreset,
-  toWorkspacePresetEntries,
   updateWorkspaceDocument,
   type WorkspaceDocument,
   type WorkspaceDocumentPreset,
@@ -34,54 +35,11 @@ import type { TherapyPlayback } from '../playback/contracts';
 import { createTherapyPlayback } from '../playback/therapy-playback';
 import type {
   FrequencyWorkspace,
-  PendingWorkspaceConfirmation,
+  WorkspaceConfirmationDetails,
   WorkspaceIntent,
   WorkspaceNotification,
-  WorkspacePersistenceSnapshot,
   WorkspaceSnapshot,
 } from './contracts';
-
-const BOOTING_SNAPSHOT: WorkspaceSnapshot = Object.freeze({
-  phase: 'booting',
-  session: null,
-  previewFrequencyHz: null,
-  filters: Object.freeze([]),
-  selectedFilter: null,
-  presets: Object.freeze([]),
-  loadedPresetId: null,
-  dirtyPresetId: null,
-  playback: Object.freeze({
-    status: 'stopped',
-    source: Object.freeze({ kind: 'none' }),
-    error: null,
-    spectrum: Object.freeze({
-      sampleRate: 0,
-      fftSize: 8_192,
-      minDecibels: -100,
-      maxDecibels: 0,
-      smoothing: 0.8,
-    }),
-  }),
-  persistence: Object.freeze({
-    status: 'idle',
-    revision: null,
-    dirty: false,
-    errorCode: null,
-  }),
-  pendingConfirmation: null,
-  capabilities: Object.freeze({
-    canEdit: false,
-    canPreviewMatchingStimulus: false,
-    canPreviewHearingCorrection: false,
-    canStart: false,
-    canPause: false,
-    canContinue: false,
-    canStop: false,
-    canSavePreset: false,
-    canLoadPreset: false,
-  }),
-  notifications: Object.freeze([]),
-});
 
 interface PageLifecycle {
   addEventListener(type: 'pagehide', listener: () => void): void;
@@ -118,20 +76,19 @@ function downloadRawValue(rawValue: string): void {
   URL.revokeObjectURL(url);
 }
 
-function availablePresets(document: WorkspaceDocument): TherapyPreset[] {
-  return document.presetEntries.flatMap(entry =>
-    entry.kind === 'available' ? [entry.preset] : [],
-  );
-}
-
-function availablePreset(
-  document: WorkspaceDocument,
-  id: string,
-): TherapyPreset | null {
-  const entry = document.presetEntries.find(
-    candidate => candidate.kind === 'available' && candidate.preset.id === id,
-  );
-  return entry?.kind === 'available' ? entry.preset : null;
+function deadline(action: () => void, delay: number) {
+  let id: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => clearTimeout(id);
+  return {
+    cancel,
+    restart() {
+      cancel();
+      id = setTimeout(() => {
+        id = undefined;
+        action();
+      }, delay);
+    },
+  };
 }
 
 export function createFrequencyWorkspace(
@@ -148,25 +105,41 @@ export function createFrequencyWorkspace(
     overrides.pageLifecycle ?? (typeof window === 'undefined' ? null : window);
   const listeners = new Set<(snapshot: WorkspaceSnapshot) => void>();
 
-  let snapshot = BOOTING_SNAPSHOT;
-  let phase: WorkspaceSnapshot['phase'] = 'booting';
-  let documentState: WorkspaceDocument | null = null;
-  let previewFrequencyHz: number | null = null;
-  let persistence: WorkspacePersistenceSnapshot = BOOTING_SNAPSHOT.persistence;
-  let pendingConfirmation: PendingWorkspaceConfirmation | null = null;
-  let notifications: WorkspaceNotification[] = [];
+  let snapshot = BOOTING;
+  const state = {
+    ...INITIAL_STATE,
+    notifications: [...INITIAL_STATE.notifications],
+  };
+  let documentState = createInitialWorkspaceDocument();
   let recoveryRawValue: string | null = null;
   let recoveryExpectedRevision: number | null | undefined = null;
   let externalRawValue: string | null | undefined;
+  let resumeConfirmation: (() => void) | undefined;
   let deletedPreset: WorkspaceDocumentPreset | null = null;
-  let deletedPresetTimer: ReturnType<typeof setTimeout> | null = null;
-  let persistenceTimer: ReturnType<typeof setTimeout> | null = null;
+  const undoDeadline = deadline(() => {
+    deletedPreset = null;
+  }, 10_000);
+  const saveDeadline = deadline(flushPersistence, debounceMs);
   let unsubscribeStore: () => void = () => undefined;
   let disposed = false;
   let applicationRevision = 0;
 
-  function markApplicationChanged(): void {
-    applicationRevision += 1;
+  function setPersistence(
+    status: 'saving' | 'saved' | 'unavailable' | 'conflict' | 'recovery',
+    revision: number | null = state.persistence.revision,
+    dirty = status !== 'saved',
+  ) {
+    state.persistence = {
+      status,
+      revision,
+      dirty,
+      errorCode:
+        status === 'conflict' || (status === 'recovery' && dirty)
+          ? 'revision-conflict'
+          : status === 'unavailable' || status === 'recovery'
+            ? 'storage-unavailable'
+            : null,
+    };
   }
 
   function notify(
@@ -174,155 +147,56 @@ export function createFrequencyWorkspace(
     code: string,
     field: string | null = null,
   ) {
-    notifications = [
-      ...notifications.slice(-4),
+    state.notifications = [
+      ...state.notifications.slice(-4),
       { id: createId(), kind, code, field },
     ];
   }
 
-  function filterDescriptions(): readonly TherapyFilterDescription[] {
-    const failedFilter =
-      playback.getSnapshot().error?.code === 'filter-unavailable'
-        ? playback.getSnapshot().error?.filterId
-        : null;
-    return [
-      {
-        id: 'white-noise',
-        label: 'White Noise',
-        experimental: false,
-        ready: failedFilter !== 'white-noise',
-        unavailableReason:
-          failedFilter === 'white-noise'
-            ? 'Источник White Noise недоступен до повторного запуска.'
-            : null,
-      },
-      {
-        id: 'decorrelating-am',
-        label: 'De-correlating AM',
-        experimental: true,
-        ready: failedFilter !== 'decorrelating-am',
-        unavailableReason:
-          failedFilter === 'decorrelating-am'
-            ? 'AudioWorklet недоступен до явного Retry.'
-            : null,
-      },
-      {
-        id: 'cr-neuromodulation',
-        label: 'CR Neuromodulation',
-        experimental: true,
-        ready: failedFilter !== 'cr-neuromodulation',
-        unavailableReason:
-          failedFilter === 'cr-neuromodulation'
-            ? 'AudioWorklet недоступен до явного Retry.'
-            : null,
-      },
-    ];
-  }
-
-  function buildSnapshot(): WorkspaceSnapshot {
-    const session = documentState?.session ?? null;
-    const filters = session ? filterDescriptions() : [];
-    const selectedFilter = session
-      ? (filters.find(filter => filter.id === session.selectedFilterId) ?? null)
-      : null;
-    const playbackSnapshot = playback.getSnapshot();
-    const readiness = session ? getTherapySessionReadiness(session) : null;
-    const loadedPreset =
-      documentState?.loadedPresetId && documentState
-        ? availablePreset(documentState, documentState.loadedPresetId)
-        : null;
-    const dirtyPresetId =
-      loadedPreset && session && isSessionDirtyForPreset(session, loadedPreset)
-        ? loadedPreset.id
-        : null;
-    const ready = phase === 'ready' && session !== null;
-    const storageWritable =
-      persistence.status !== 'unavailable' &&
-      persistence.status !== 'conflict' &&
-      persistence.status !== 'recovery';
-    const sourceReady = selectedFilter?.ready === true;
-
-    return {
-      phase,
-      session,
-      previewFrequencyHz,
-      filters,
-      selectedFilter,
-      presets: documentState ? toWorkspacePresetEntries(documentState) : [],
-      loadedPresetId: documentState?.loadedPresetId ?? null,
-      dirtyPresetId,
-      playback: playbackSnapshot,
-      persistence,
-      pendingConfirmation,
-      capabilities: {
-        canEdit: ready,
-        canPreviewMatchingStimulus: ready,
-        canPreviewHearingCorrection:
-          ready && session?.selectedFilterId === 'decorrelating-am',
-        canStart:
-          ready &&
-          sourceReady &&
-          readiness?.ready === true &&
-          playbackSnapshot.status !== 'playing' &&
-          playbackSnapshot.status !== 'starting' &&
-          playbackSnapshot.status !== 'stopping' &&
-          playbackSnapshot.status !== 'paused',
-        canPause: playbackSnapshot.status === 'playing',
-        canContinue: playbackSnapshot.status === 'paused',
-        canStop:
-          playbackSnapshot.status === 'playing' ||
-          playbackSnapshot.status === 'previewing' ||
-          playbackSnapshot.status === 'starting' ||
-          playbackSnapshot.status === 'paused',
-        canSavePreset: ready && storageWritable && readiness?.ready === true,
-        canLoadPreset: ready && storageWritable,
-      },
-      notifications,
-    };
-  }
-
   function publish() {
     if (disposed) return;
-    snapshot = buildSnapshot();
+    snapshot = projectWorkspace(
+      state,
+      state.phase === 'booting' ? null : documentState,
+      playback.getSnapshot(),
+    );
     for (const listener of listeners) listener(snapshot);
   }
 
-  function normalizedRevision(
-    candidate: WorkspaceDocument,
-    expectedRevision: number | null | undefined,
-  ): WorkspaceDocument {
-    return {
-      ...candidate,
-      revision: (expectedRevision ?? 0) + 1,
+  function requestConfirmation(
+    details: WorkspaceConfirmationDetails,
+    resume?: () => void,
+  ) {
+    resumeConfirmation = resume;
+    state.pendingConfirmation = {
+      ...details,
+      id: createId(),
+      originRevision: applicationRevision,
     };
   }
 
   function setConflict(currentRawValue: string | null) {
-    markApplicationChanged();
+    applicationRevision += 1;
     externalRawValue = currentRawValue;
-    const externalRevision = readWorkspaceRevision(currentRawValue);
-    persistence = {
-      status: 'conflict',
-      revision: persistence.revision,
-      dirty: true,
-      errorCode: 'revision-conflict',
-    };
-    pendingConfirmation = {
+    setPersistence('conflict');
+    requestConfirmation({
       kind: 'storage-conflict',
-      id: createId(),
-      originRevision: applicationRevision,
-      externalRevision:
-        typeof externalRevision === 'number' ? externalRevision : 0,
-    };
+      externalRevision: readWorkspaceRevision(currentRawValue) ?? 0,
+    });
     notify('warning', 'revision-conflict');
+  }
+
+  function unavailable(revision = state.persistence.revision) {
+    setPersistence('unavailable', revision);
+    notify('warning', 'storage-unavailable');
   }
 
   function commitDocument(
     candidate: WorkspaceDocument,
     applyOnFailure: boolean,
-    expectedRevision: number | null = persistence.revision,
+    expectedRevision: number | null = state.persistence.revision,
   ): boolean {
-    const normalized = normalizedRevision(candidate, expectedRevision);
+    const normalized = { ...candidate, revision: (expectedRevision ?? 0) + 1 };
     const result = store.commit({
       rawValue: encodeWorkspaceDocument(normalized),
       revision: normalized.revision,
@@ -330,12 +204,7 @@ export function createFrequencyWorkspace(
     });
     if (result.kind === 'committed') {
       documentState = normalized;
-      persistence = {
-        status: 'saved',
-        revision: result.revision,
-        dirty: false,
-        errorCode: null,
-      };
+      setPersistence('saved', result.revision);
       externalRawValue = undefined;
       return true;
     }
@@ -343,183 +212,137 @@ export function createFrequencyWorkspace(
     if (result.kind === 'conflict') {
       setConflict(result.currentRawValue);
     } else {
-      persistence = {
-        status: 'unavailable',
-        revision: persistence.revision,
-        dirty: true,
-        errorCode: 'storage-unavailable',
-      };
-      notify('warning', 'storage-unavailable');
+      unavailable();
     }
     return false;
   }
 
   function flushPersistence() {
-    if (persistenceTimer !== null) {
-      clearTimeout(persistenceTimer);
-      persistenceTimer = null;
-    }
-    if (!documentState || !persistence.dirty) return;
+    saveDeadline.cancel();
+    if (!state.persistence.dirty) return;
     commitDocument(documentState, true);
     publish();
   }
 
   function schedulePersistence() {
-    if (
-      persistence.status === 'conflict' ||
-      persistence.status === 'recovery'
-    ) {
-      persistence = { ...persistence, dirty: true };
-      return;
-    }
-    if (persistence.status !== 'unavailable') {
-      persistence = {
-        status: 'saving',
-        revision: persistence.revision,
-        dirty: true,
-        errorCode: null,
-      };
-    } else {
-      persistence = { ...persistence, dirty: true };
-    }
-    if (persistenceTimer !== null) clearTimeout(persistenceTimer);
-    persistenceTimer = setTimeout(flushPersistence, debounceMs);
-  }
-
-  function replaceSession(session: TherapySession) {
-    if (!documentState) return;
-    documentState = updateWorkspaceDocument(documentState, { session });
-    markApplicationChanged();
-    schedulePersistence();
+    const { status } = state.persistence;
+    if (canWrite(status)) setPersistence('saving');
+    else state.persistence = { ...state.persistence, dirty: true };
+    if (status !== 'conflict' && status !== 'recovery') saveDeadline.restart();
   }
 
   function applyLiveSession(session: TherapySession) {
     playback.dispatch({ type: 'apply-live-session', session });
   }
 
-  function applySession(change: TherapySessionChange, live = true) {
-    if (!documentState || phase !== 'ready') return;
-    try {
-      const session = applySessionChange(documentState.session, change);
-      replaceSession(session);
-      if (live) applyLiveSession(session);
-      publish();
-    } catch (error) {
-      notify('error', error instanceof Error ? error.message : 'invalid-input');
-      publish();
+  function editSession(change: TherapySessionChange) {
+    const stopping =
+      change.type === 'select-filter' ||
+      change.type === 'set-hearing-correction';
+    if (stopping) playback.dispatch({ type: 'stop' });
+    if (state.phase === 'ready') {
+      try {
+        const session = applySessionChange(documentState.session, change);
+        if (!session) return;
+        documentState = updateWorkspaceDocument(documentState, { session });
+        applicationRevision++;
+        schedulePersistence();
+        if (!stopping) applyLiveSession(session);
+        publish();
+      } catch (error) {
+        reportError(error, 'invalid-input');
+      }
     }
-  }
-
-  function requestProjectionIfNeeded() {
-    if (!documentState) return;
-    if (pendingConfirmation?.kind === 'storage-conflict') return;
-    const session = documentState.session;
-    if (session.selectedFilterId !== 'decorrelating-am') return;
-    const projectedFrequencyHz = getNearestAMProjectionHz(
-      session.tinnitusMatch.frequencyHz,
-    );
-    if (
-      session.filterSettings['decorrelating-am'].confirmedProjectionHz ===
-      projectedFrequencyHz
-    ) {
+    if (change.type !== 'set-frequency' && change.type !== 'select-filter')
       return;
+    const {
+      selectedFilterId,
+      filterSettings,
+      tinnitusMatch: { frequencyHz },
+    } = documentState.session;
+    if (
+      state.pendingConfirmation?.kind !== 'storage-conflict' &&
+      selectedFilterId === 'decorrelating-am'
+    ) {
+      const projectedFrequencyHz = getNearestAMProjectionHz(frequencyHz);
+      if (
+        filterSettings[selectedFilterId].confirmedProjectionHz !==
+        projectedFrequencyHz
+      )
+        requestConfirmation(
+          {
+            kind: 'am-projection',
+            exactFrequencyHz: frequencyHz,
+            projectedFrequencyHz,
+          },
+          confirmProjection,
+        );
     }
-    pendingConfirmation = {
-      kind: 'am-projection',
-      id: createId(),
-      originRevision: applicationRevision,
-      exactFrequencyHz: session.tinnitusMatch.frequencyHz,
-      projectedFrequencyHz,
-    };
+    publish();
   }
 
-  function applyDocumentFromRaw(rawValue: string): boolean {
-    const decoded = decodeWorkspaceDocument(rawValue);
-    if (decoded.kind === 'recovery') {
-      recoveryRawValue = decoded.rawValue;
-      recoveryExpectedRevision = readWorkspaceRevision(rawValue);
-      documentState = createInitialWorkspaceDocument();
-      markApplicationChanged();
-      phase = 'recovery';
-      persistence = {
-        status: 'recovery',
-        revision:
-          typeof recoveryExpectedRevision === 'number'
-            ? recoveryExpectedRevision
-            : null,
-        dirty: false,
-        errorCode: 'storage-unavailable',
-      };
-      return false;
+  function confirmProjection() {
+    editSession({ type: 'confirm-am-projection' });
+    notify('success', 'am-projection-applied');
+    publish();
+  }
+
+  function reportError(error: unknown, fallback: string) {
+    notify('error', error instanceof Error ? error.message : fallback);
+    publish();
+  }
+
+  function recover(raw: string | null, dirty: boolean) {
+    recoveryRawValue = raw;
+    recoveryExpectedRevision = readWorkspaceRevision(raw);
+    state.phase = 'recovery';
+    setPersistence('recovery', recoveryExpectedRevision ?? null, dirty);
+  }
+
+  function openDocument(raw: string | null | undefined) {
+    applicationRevision++;
+    const decoded =
+      typeof raw === 'string' ? decodeWorkspaceDocument(raw) : null;
+    documentState =
+      decoded?.kind === 'decoded'
+        ? decoded.document
+        : createInitialWorkspaceDocument();
+    if (decoded?.kind === 'recovery') return recover(decoded.rawValue, false);
+    state.phase = 'ready';
+    if (decoded) {
+      setPersistence('saved', documentState.revision);
+      if (decoded.repairedFields.length) notify('warning', 'storage-repaired');
+    } else if (raw === null) {
+      setPersistence('saving', null);
+      commitDocument(documentState, true, null);
+    } else {
+      unavailable(null);
     }
-    documentState = decoded.document;
-    markApplicationChanged();
-    phase = 'ready';
-    persistence = {
-      status: 'saved',
-      revision: decoded.document.revision,
-      dirty: false,
-      errorCode: null,
-    };
-    if (decoded.repairedFields.length > 0) {
-      notify('warning', 'storage-repaired');
-    }
-    return true;
   }
 
   function initialize() {
     if (disposed) return;
     unsubscribeStore();
     const loaded = store.load();
-    if (loaded.kind === 'missing') {
-      const initial = createInitialWorkspaceDocument();
-      documentState = initial;
-      markApplicationChanged();
-      phase = 'ready';
-      persistence = {
-        status: 'saving',
-        revision: null,
-        dirty: true,
-        errorCode: null,
-      };
-      commitDocument(initial, true, null);
-    } else if (loaded.kind === 'unavailable') {
-      documentState = createInitialWorkspaceDocument();
-      markApplicationChanged();
-      phase = 'ready';
-      persistence = {
-        status: 'unavailable',
-        revision: null,
-        dirty: true,
-        errorCode: 'storage-unavailable',
-      };
-      notify('warning', 'storage-unavailable');
-    } else {
-      applyDocumentFromRaw(loaded.rawValue);
-    }
+    if (loaded.kind === 'stored') openDocument(loaded.rawValue);
+    else openDocument(loaded.kind === 'missing' ? null : undefined);
     unsubscribeStore = store.subscribe(change => {
       if (disposed) return;
-      const currentEncoded = documentState
-        ? encodeWorkspaceDocument(documentState)
-        : null;
-      if (change.rawValue === currentEncoded) return;
+      if (change.rawValue === encodeWorkspaceDocument(documentState)) return;
       setConflict(change.rawValue);
       publish();
     });
     publish();
   }
 
-  function commitPresetCandidate(
+  function commitPreset(
     candidate: WorkspaceDocument,
     successCode: string,
   ): boolean {
-    if (persistenceTimer !== null) {
-      clearTimeout(persistenceTimer);
-      persistenceTimer = null;
-    }
+    saveDeadline.cancel();
     const committed = commitDocument(candidate, false);
     if (committed) {
-      markApplicationChanged();
+      applicationRevision += 1;
       notify('success', successCode);
     }
     publish();
@@ -527,33 +350,26 @@ export function createFrequencyWorkspace(
   }
 
   function loadPresetNow(id: string) {
-    if (!documentState) return;
-    const preset = availablePreset(documentState, id);
+    const preset = findAvailablePreset(documentState.presetEntries, id);
     if (!preset) return;
     const session = applyTherapyPreset(documentState.session, preset);
     const candidate = updateWorkspaceDocument(documentState, {
       session,
       loadedPresetId: id,
     });
-    if (commitPresetCandidate(candidate, 'preset-loaded')) {
+    if (commitPreset(candidate, 'preset-loaded')) {
       playback.dispatch({ type: 'stop' });
-      previewFrequencyHz = null;
+      state.previewFrequencyHz = null;
       publish();
     }
   }
 
   function requestLoadOrRevert(id: string, action: 'load' | 'revert') {
-    if (!documentState) return;
-    const loadedId = documentState.loadedPresetId;
-    const loaded = loadedId ? availablePreset(documentState, loadedId) : null;
-    if (loaded && isSessionDirtyForPreset(documentState.session, loaded)) {
-      pendingConfirmation = {
-        kind: 'discard-preset-edits',
-        id: createId(),
-        originRevision: applicationRevision,
-        presetId: id,
-        action,
-      };
+    if (dirtyPresetId(documentState) !== null) {
+      requestConfirmation(
+        { kind: 'discard-preset-edits', presetId: id, action },
+        () => loadPresetNow(id),
+      );
       publish();
       return;
     }
@@ -561,62 +377,49 @@ export function createFrequencyWorkspace(
   }
 
   function deletePresetNow(id: string) {
-    if (!documentState) return;
     const result = removeWorkspaceDocumentPreset(documentState, id);
     if (!result.removed) return;
-    if (!commitPresetCandidate(result.document, 'preset-deleted')) return;
+    if (!commitPreset(result.document, 'preset-deleted')) return;
     deletedPreset = result.removed;
-    if (deletedPresetTimer !== null) clearTimeout(deletedPresetTimer);
-    deletedPresetTimer = setTimeout(() => {
-      deletedPreset = null;
-      deletedPresetTimer = null;
-    }, 10_000);
-    const latest = notifications.at(-1);
+    undoDeadline.restart();
+    const latest = state.notifications.at(-1);
     if (latest?.code === 'preset-deleted') {
-      notifications = [...notifications.slice(0, -1), { ...latest, field: id }];
+      state.notifications = [
+        ...state.notifications.slice(0, -1),
+        { ...latest, field: id },
+      ];
     }
     publish();
+  }
+
+  function commitEmptyWorkspace() {
+    setPersistence('saving', null);
+    if (commitDocument(createInitialWorkspaceDocument(), true, null))
+      applicationRevision += 1;
+    state.phase = 'ready';
   }
 
   function resolveStorageConflict(
     resolution: 'load-external' | 'overwrite-local',
   ) {
-    if (externalRawValue === undefined || !documentState) return;
+    if (externalRawValue === undefined) return;
     playback.dispatch({ type: 'stop' });
     if (resolution === 'load-external') {
       if (externalRawValue === null) {
-        const initial = createInitialWorkspaceDocument();
-        persistence = {
-          status: 'saving',
-          revision: null,
-          dirty: true,
-          errorCode: null,
-        };
-        if (commitDocument(initial, true, null)) markApplicationChanged();
-        phase = 'ready';
+        commitEmptyWorkspace();
       } else {
-        applyDocumentFromRaw(externalRawValue);
+        openDocument(externalRawValue);
       }
     } else {
       const expectedRevision = readWorkspaceRevision(externalRawValue);
       if (expectedRevision === undefined) {
-        recoveryRawValue = externalRawValue;
-        recoveryExpectedRevision = undefined;
-        phase = 'recovery';
-        persistence = {
-          status: 'recovery',
-          revision: null,
-          dirty: true,
-          errorCode: 'revision-conflict',
-        };
-      } else {
-        if (commitDocument(documentState, true, expectedRevision)) {
-          markApplicationChanged();
-        }
+        recover(externalRawValue, true);
+      } else if (commitDocument(documentState, true, expectedRevision)) {
+        applicationRevision += 1;
       }
     }
     externalRawValue = undefined;
-    pendingConfirmation = null;
+    state.pendingConfirmation = null;
     publish();
   }
 
@@ -625,43 +428,47 @@ export function createFrequencyWorkspace(
     const removed = store.remove(recoveryExpectedRevision);
     if (removed.kind !== 'removed') {
       if (removed.kind === 'conflict') setConflict(removed.currentRawValue);
-      else {
-        persistence = {
-          status: 'unavailable',
-          revision: persistence.revision,
-          dirty: true,
-          errorCode: 'storage-unavailable',
-        };
-      }
+      else setPersistence('unavailable');
       publish();
       return;
     }
     recoveryRawValue = null;
     recoveryExpectedRevision = null;
-    pendingConfirmation = null;
-    const initial = createInitialWorkspaceDocument();
-    persistence = {
-      status: 'saving',
-      revision: null,
-      dirty: true,
-      errorCode: null,
-    };
-    if (commitDocument(initial, true, null)) markApplicationChanged();
-    phase = 'ready';
+    state.pendingConfirmation = null;
+    commitEmptyWorkspace();
     publish();
   }
 
   function dispatch(intent: WorkspaceIntent): void {
-    if (disposed || phase === 'booting') return;
+    if (disposed || state.phase === 'booting') return;
+    if ('originRevision' in intent) {
+      const current = state.pendingConfirmation;
+      if (
+        !current ||
+        current.id !== intent.confirmationId ||
+        current.originRevision !== intent.originRevision ||
+        applicationRevision !== intent.originRevision
+      )
+        return;
+      if (intent.type === 'resolve-storage-conflict') {
+        if (current.kind === 'storage-conflict')
+          resolveStorageConflict(intent.resolution);
+      } else if (intent.type === `confirm-${current.kind}`) {
+        if (current.kind !== 'reset-local-data')
+          state.pendingConfirmation = null;
+        resumeConfirmation?.();
+      }
+      return;
+    }
+    const { session } = documentState;
     switch (intent.type) {
       case 'preview-frequency': {
-        if (!documentState) return;
         try {
-          const preview = applySessionChange(documentState.session, {
+          const preview = applySessionChange(session, {
             type: 'set-frequency',
             frequencyHz: intent.frequencyHz,
           });
-          previewFrequencyHz = intent.frequencyHz;
+          state.previewFrequencyHz = intent.frequencyHz;
           applyLiveSession(preview);
           publish();
         } catch {
@@ -669,288 +476,111 @@ export function createFrequencyWorkspace(
         }
         return;
       }
+      case 'cancel-frequency-preview':
+        if (state.previewFrequencyHz === null) return;
+        state.previewFrequencyHz = null;
+        applyLiveSession(session);
+        return publish();
       case 'commit-frequency':
-        previewFrequencyHz = null;
-        applySession({
+        state.previewFrequencyHz = null;
+        return editSession({
           type: 'set-frequency',
           frequencyHz: intent.frequencyHz,
         });
-        requestProjectionIfNeeded();
-        publish();
-        return;
-      case 'set-tinnitus-type':
-        applySession({ type: intent.type, value: intent.value });
-        return;
-      case 'set-audibility':
-        applySession({
-          type: intent.type,
-          frequencyHz: intent.frequencyHz,
-          value: intent.value,
-        });
-        return;
-      case 'set-master-gain':
-        applySession({ type: intent.type, value: intent.value });
-        return;
-      case 'select-filter':
-        playback.dispatch({ type: 'stop' });
-        applySession({ type: intent.type, filterId: intent.filterId }, false);
-        requestProjectionIfNeeded();
-        publish();
-        return;
-      case 'set-white-noise-q':
-      case 'set-cr-noise-level':
-      case 'set-cr-notch-q':
-        applySession({ type: intent.type, value: intent.value });
-        return;
-      case 'set-cr-notched-noise':
-        applySession({ type: intent.type, value: intent.value });
-        return;
-      case 'set-hearing-correction':
-        playback.dispatch({ type: 'stop' });
-        applySession({ type: intent.type, value: intent.value }, false);
-        return;
       case 'preview-matching-stimulus':
-        if (documentState) {
-          playback.dispatch({
-            type: 'preview-matching-stimulus',
-            match: documentState.session.tinnitusMatch,
-            masterGain: documentState.session.masterGain,
-          });
-        }
-        return;
+        return playback.dispatch({
+          type: intent.type,
+          match: session.tinnitusMatch,
+          masterGain: session.masterGain,
+        });
       case 'preview-hearing-correction':
-        if (documentState) {
-          playback.dispatch({
-            type: 'preview-hearing-correction',
-            hearingCorrection: intent.value,
-            masterGain: documentState.session.masterGain,
-          });
-        }
-        return;
+        return playback.dispatch({
+          type: intent.type,
+          hearingCorrection: intent.value,
+          masterGain: session.masterGain,
+        });
       case 'start-therapy':
-        if (
-          documentState &&
-          getTherapySessionReadiness(documentState.session).ready
-        ) {
-          playback.dispatch({
-            type: 'start-therapy',
-            session: documentState.session,
-          });
+        if (getTherapySessionReadiness(session).ready) {
+          playback.dispatch({ type: intent.type, session });
         }
         return;
       case 'pause-therapy':
-        playback.dispatch({ type: 'pause' });
-        return;
+        return playback.dispatch({ type: 'pause' });
       case 'continue-therapy':
-        playback.dispatch({ type: 'continue' });
-        return;
+        return playback.dispatch({ type: 'continue' });
       case 'stop-playback':
-        playback.dispatch({ type: 'stop' });
-        return;
+        return playback.dispatch({ type: 'stop' });
       case 'retry-playback':
-        playback.dispatch({
+        return playback.dispatch({
           type: 'retry',
-          filterId: documentState?.session.selectedFilterId ?? null,
+          filterId: session.selectedFilterId,
         });
-        return;
-      case 'create-preset': {
-        if (!documentState) return;
-        try {
-          const preset = createTherapyPreset({
-            id: createId(),
-            name: intent.name,
-            now: now(),
-            session: documentState.session,
-            existingPresets: availablePresets(documentState),
-          });
-          const candidate = updateWorkspaceDocument(documentState, {
-            availablePresets: [...availablePresets(documentState), preset],
-            loadedPresetId: preset.id,
-          });
-          commitPresetCandidate(candidate, 'preset-created');
-        } catch (error) {
-          notify(
-            'error',
-            error instanceof Error ? error.message : 'preset-error',
-          );
-          publish();
-        }
-        return;
-      }
-      case 'rename-preset': {
-        if (!documentState) return;
-        const preset = availablePreset(documentState, intent.id);
-        if (!preset) return;
-        try {
-          const renamed = renameTherapyPreset(
-            preset,
-            intent.name,
-            now(),
-            availablePresets(documentState),
-          );
-          const presets = availablePresets(documentState).map(entry =>
-            entry.id === renamed.id ? renamed : entry,
-          );
-          commitPresetCandidate(
-            updateWorkspaceDocument(documentState, {
-              availablePresets: presets,
-            }),
-            'preset-updated',
-          );
-        } catch (error) {
-          notify(
-            'error',
-            error instanceof Error ? error.message : 'preset-error',
-          );
-          publish();
-        }
-        return;
-      }
+      case 'create-preset':
+      case 'rename-preset':
       case 'update-preset': {
-        if (!documentState) return;
-        const preset = availablePreset(documentState, intent.id);
-        if (!preset) return;
         try {
-          const updated = replaceTherapyPresetSnapshot(
-            preset,
-            documentState.session,
-            now(),
+          const candidate = editDocumentPreset(
+            documentState,
+            intent,
+            createId,
+            now,
           );
-          const presets = availablePresets(documentState).map(entry =>
-            entry.id === updated.id ? updated : entry,
-          );
-          commitPresetCandidate(
-            updateWorkspaceDocument(documentState, {
-              availablePresets: presets,
-              loadedPresetId: updated.id,
-            }),
-            'preset-updated',
-          );
+          if (candidate)
+            commitPreset(
+              candidate,
+              intent.type === 'create-preset'
+                ? 'preset-created'
+                : 'preset-updated',
+            );
         } catch (error) {
-          notify(
-            'error',
-            error instanceof Error ? error.message : 'preset-error',
-          );
-          publish();
+          reportError(error, 'preset-error');
         }
         return;
       }
       case 'delete-preset': {
-        if (!documentState) return;
-        const entry = documentState.presetEntries.find(candidate =>
-          candidate.kind === 'available'
-            ? candidate.preset.id === intent.id
-            : candidate.id === intent.id,
+        const entry = documentState.presetEntries.find(
+          candidate => presetMetadata(candidate).id === intent.id,
         );
         if (!entry) return;
-        pendingConfirmation = {
-          kind: 'delete-preset',
-          id: createId(),
-          originRevision: applicationRevision,
-          presetId: intent.id,
-          presetName:
-            entry.kind === 'available' ? entry.preset.name : entry.name,
-        };
-        publish();
-        return;
+        const id = intent.id;
+        requestConfirmation(
+          {
+            kind: 'delete-preset',
+            presetId: id,
+            presetName: presetMetadata(entry).name,
+          },
+          () => deletePresetNow(id),
+        );
+        return publish();
       }
-      case 'confirm-delete-preset':
-        if (
-          pendingConfirmation?.kind === 'delete-preset' &&
-          pendingConfirmation.id === intent.confirmationId &&
-          pendingConfirmation.originRevision === intent.originRevision &&
-          applicationRevision === intent.originRevision
-        ) {
-          const id = pendingConfirmation.presetId;
-          pendingConfirmation = null;
-          deletePresetNow(id);
-        }
-        return;
       case 'undo-delete-preset':
-        if (!documentState || !deletedPreset) return;
+        if (!deletedPreset) return;
+        if (presetMetadata(deletedPreset).id !== intent.id) return;
         if (
-          (deletedPreset.kind === 'available'
-            ? deletedPreset.preset.id
-            : deletedPreset.id) !== intent.id
-        ) {
-          return;
-        }
-        if (
-          commitPresetCandidate(
+          commitPreset(
             restoreWorkspaceDocumentPreset(documentState, deletedPreset),
             'preset-restored',
           )
         ) {
           deletedPreset = null;
-          if (deletedPresetTimer !== null) clearTimeout(deletedPresetTimer);
-          deletedPresetTimer = null;
+          undoDeadline.cancel();
         }
         return;
       case 'load-preset':
-        requestLoadOrRevert(intent.id, 'load');
-        return;
       case 'revert-preset':
-        requestLoadOrRevert(intent.id, 'revert');
-        return;
-      case 'confirm-discard-preset-edits':
-        if (
-          pendingConfirmation?.kind === 'discard-preset-edits' &&
-          pendingConfirmation.id === intent.confirmationId &&
-          pendingConfirmation.originRevision === intent.originRevision &&
-          applicationRevision === intent.originRevision
-        ) {
-          const id = pendingConfirmation.presetId;
-          pendingConfirmation = null;
-          loadPresetNow(id);
-        }
-        return;
-      case 'confirm-am-projection':
-        if (
-          pendingConfirmation?.kind === 'am-projection' &&
-          pendingConfirmation.id === intent.confirmationId &&
-          pendingConfirmation.originRevision === intent.originRevision &&
-          applicationRevision === intent.originRevision
-        ) {
-          pendingConfirmation = null;
-          applySession({ type: 'confirm-am-projection' });
-          notify('success', 'am-projection-applied');
-          publish();
-        }
-        return;
-      case 'resolve-storage-conflict':
-        if (
-          pendingConfirmation?.kind === 'storage-conflict' &&
-          pendingConfirmation.id === intent.confirmationId &&
-          pendingConfirmation.originRevision === intent.originRevision &&
-          applicationRevision === intent.originRevision
-        ) {
-          resolveStorageConflict(intent.resolution);
-        }
-        return;
+        return requestLoadOrRevert(
+          intent.id,
+          intent.type === 'load-preset' ? 'load' : 'revert',
+        );
       case 'request-reset-local-data':
-        if (phase === 'ready') {
-          recoveryExpectedRevision = persistence.revision;
+        if (state.phase === 'ready') {
+          recoveryExpectedRevision = state.persistence.revision;
         }
-        pendingConfirmation = {
-          kind: 'reset-local-data',
-          id: createId(),
-          originRevision: applicationRevision,
-        };
-        publish();
-        return;
-      case 'confirm-reset-local-data':
-        if (
-          pendingConfirmation?.kind === 'reset-local-data' &&
-          pendingConfirmation.id === intent.confirmationId &&
-          pendingConfirmation.originRevision === intent.originRevision &&
-          applicationRevision === intent.originRevision
-        ) {
-          resetLocalData();
-        }
-        return;
+        requestConfirmation({ kind: 'reset-local-data' }, resetLocalData);
+        return publish();
       case 'cancel-confirmation':
-        if (pendingConfirmation?.id === intent.confirmationId) {
-          pendingConfirmation = null;
+        if (state.pendingConfirmation?.id === intent.confirmationId) {
+          state.pendingConfirmation = null;
           publish();
         }
         return;
@@ -958,43 +588,41 @@ export function createFrequencyWorkspace(
         if (recoveryRawValue !== null) downloadRecoveryData(recoveryRawValue);
         return;
       case 'retry-persistence':
-        if (phase === 'recovery') initialize();
+        if (state.phase === 'recovery') initialize();
         else flushPersistence();
         return;
       case 'dismiss-notification':
-        notifications = notifications.filter(item => item.id !== intent.id);
-        publish();
-        return;
+        state.notifications = state.notifications.filter(
+          item => item.id !== intent.id,
+        );
+        return publish();
+      default:
+        return editSession(intent);
     }
   }
 
-  const unsubscribePlayback = playback.subscribe(() => publish());
-  const handlePageHide = () => flushPersistence();
-  pageLifecycle?.addEventListener('pagehide', handlePageHide);
+  const unsubscribePlayback = playback.subscribe(publish);
+  pageLifecycle?.addEventListener('pagehide', flushPersistence);
   queueMicrotask(initialize);
 
   return {
-    getSnapshot() {
-      return snapshot;
-    },
+    getSnapshot: () => snapshot,
     subscribe(listener) {
       if (disposed) return () => undefined;
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     dispatch,
-    readSpectrum(target) {
-      return playback.readSpectrum(target);
-    },
+    readSpectrum: target => playback.readSpectrum(target),
     async dispose() {
       if (disposed) return;
       flushPersistence();
       disposed = true;
-      if (persistenceTimer !== null) clearTimeout(persistenceTimer);
-      if (deletedPresetTimer !== null) clearTimeout(deletedPresetTimer);
+      saveDeadline.cancel();
+      undoDeadline.cancel();
       unsubscribeStore();
       unsubscribePlayback();
-      pageLifecycle?.removeEventListener('pagehide', handlePageHide);
+      pageLifecycle?.removeEventListener('pagehide', flushPersistence);
       listeners.clear();
       await playback.dispose();
     },

@@ -1,16 +1,9 @@
-import type {
-  Audibility,
-  HearingCorrectionId,
-  TherapyFilterDescription,
-  TherapyFilterId,
-  TherapyPreset,
-  TherapySession,
-  TinnitusType,
-} from '../model/types';
-import type {
-  SpectrumFrameMetadata,
-  TherapyPlaybackSnapshot,
-} from '../playback/contracts';
+import type { Intent } from '../intent';
+import type { TherapySessionChange } from '../model/session';
+import type { HearingCorrectionId } from '../model/types';
+import type { SpectrumFrameMetadata } from '../playback/contracts';
+import type { projectWorkspace } from './snapshot';
+import type { PresetEdit } from '../model/preset';
 
 export type WorkspacePhase = 'booting' | 'ready' | 'recovery';
 
@@ -29,18 +22,6 @@ export interface WorkspaceNotification {
   readonly field: string | null;
 }
 
-export interface WorkspaceCapabilities {
-  readonly canEdit: boolean;
-  readonly canPreviewMatchingStimulus: boolean;
-  readonly canPreviewHearingCorrection: boolean;
-  readonly canStart: boolean;
-  readonly canPause: boolean;
-  readonly canContinue: boolean;
-  readonly canStop: boolean;
-  readonly canSavePreset: boolean;
-  readonly canLoadPreset: boolean;
-}
-
 export interface WorkspacePersistenceSnapshot {
   readonly status:
     | 'idle'
@@ -54,140 +35,92 @@ export interface WorkspacePersistenceSnapshot {
   readonly errorCode: WorkspaceErrorCode | null;
 }
 
-export type WorkspacePresetEntry =
-  | {
-      readonly kind: 'available';
-      readonly preset: TherapyPreset;
-    }
-  | {
-      readonly kind: 'unavailable';
-      readonly id: string;
-      readonly name: string;
-      readonly updatedAt: number;
-      readonly reason: 'unknown-filter' | 'newer-version' | 'invalid-data';
-    };
+export type { WorkspacePresetEntry } from '../model/types';
 
-export type PendingWorkspaceConfirmation =
+export type WorkspaceConfirmationDetails =
   | {
       readonly kind: 'am-projection';
-      readonly id: string;
-      readonly originRevision: number;
       readonly exactFrequencyHz: number;
       readonly projectedFrequencyHz: number;
     }
   | {
       readonly kind: 'storage-conflict';
-      readonly id: string;
-      readonly originRevision: number;
       readonly externalRevision: number;
     }
-  | {
-      readonly kind: 'reset-local-data';
-      readonly id: string;
-      readonly originRevision: number;
-    }
+  | { readonly kind: 'reset-local-data' }
   | {
       readonly kind: 'delete-preset';
-      readonly id: string;
-      readonly originRevision: number;
       readonly presetId: string;
       readonly presetName: string;
     }
   | {
       readonly kind: 'discard-preset-edits';
-      readonly id: string;
-      readonly originRevision: number;
       readonly presetId: string;
       readonly action: 'load' | 'revert';
     };
 
-export interface WorkspaceSnapshot {
+export type PendingWorkspaceConfirmation = WorkspaceConfirmationDetails & {
+  readonly id: string;
+  readonly originRevision: number;
+};
+
+export interface WorkspaceViewState {
   readonly phase: WorkspacePhase;
-  readonly session: TherapySession | null;
   readonly previewFrequencyHz: number | null;
-  readonly filters: readonly TherapyFilterDescription[];
-  readonly selectedFilter: TherapyFilterDescription | null;
-  readonly presets: readonly WorkspacePresetEntry[];
-  readonly loadedPresetId: string | null;
-  readonly dirtyPresetId: string | null;
-  readonly playback: TherapyPlaybackSnapshot;
   readonly persistence: WorkspacePersistenceSnapshot;
   readonly pendingConfirmation: PendingWorkspaceConfirmation | null;
-  readonly capabilities: WorkspaceCapabilities;
   readonly notifications: readonly WorkspaceNotification[];
 }
 
+export type WorkspaceSnapshot = ReturnType<typeof projectWorkspace>;
+export type WorkspaceCapabilities = WorkspaceSnapshot['capabilities'];
+
+type ConfirmationReference = {
+  readonly confirmationId: string;
+  readonly originRevision: number;
+};
+
+type ConfirmationKind = Exclude<
+  PendingWorkspaceConfirmation['kind'],
+  'storage-conflict'
+>;
+
 export type WorkspaceIntent =
-  | { readonly type: 'preview-frequency'; readonly frequencyHz: number }
-  | { readonly type: 'commit-frequency'; readonly frequencyHz: number }
-  | { readonly type: 'set-tinnitus-type'; readonly value: TinnitusType }
-  | {
-      readonly type: 'set-audibility';
-      readonly frequencyHz: number;
-      readonly value: Audibility;
-    }
-  | { readonly type: 'set-master-gain'; readonly value: number }
-  | { readonly type: 'select-filter'; readonly filterId: TherapyFilterId }
-  | { readonly type: 'set-white-noise-q'; readonly value: number }
-  | { readonly type: 'set-cr-notched-noise'; readonly value: boolean }
-  | { readonly type: 'set-cr-noise-level'; readonly value: number }
-  | { readonly type: 'set-cr-notch-q'; readonly value: number }
-  | {
-      readonly type: 'set-hearing-correction';
-      readonly value: HearingCorrectionId;
-    }
-  | { readonly type: 'preview-matching-stimulus' }
-  | {
-      readonly type: 'preview-hearing-correction';
-      readonly value: HearingCorrectionId;
-    }
-  | { readonly type: 'start-therapy' }
-  | { readonly type: 'pause-therapy' }
-  | { readonly type: 'continue-therapy' }
-  | { readonly type: 'stop-playback' }
-  | { readonly type: 'retry-playback' }
-  | { readonly type: 'create-preset'; readonly name: string }
-  | {
-      readonly type: 'rename-preset';
-      readonly id: string;
-      readonly name: string;
-    }
-  | { readonly type: 'update-preset'; readonly id: string }
-  | { readonly type: 'delete-preset'; readonly id: string }
-  | {
-      readonly type: 'confirm-delete-preset';
-      readonly confirmationId: string;
-      readonly originRevision: number;
-    }
-  | { readonly type: 'undo-delete-preset'; readonly id: string }
-  | { readonly type: 'load-preset'; readonly id: string }
-  | { readonly type: 'revert-preset'; readonly id: string }
-  | {
-      readonly type: 'confirm-discard-preset-edits';
-      readonly confirmationId: string;
-      readonly originRevision: number;
-    }
-  | {
-      readonly type: 'confirm-am-projection';
-      readonly confirmationId: string;
-      readonly originRevision: number;
-    }
-  | {
-      readonly type: 'resolve-storage-conflict';
-      readonly confirmationId: string;
-      readonly originRevision: number;
-      readonly resolution: 'load-external' | 'overwrite-local';
-    }
-  | { readonly type: 'request-reset-local-data' }
-  | {
-      readonly type: 'confirm-reset-local-data';
-      readonly confirmationId: string;
-      readonly originRevision: number;
-    }
-  | { readonly type: 'cancel-confirmation'; readonly confirmationId: string }
-  | { readonly type: 'download-recovery-data' }
-  | { readonly type: 'retry-persistence' }
-  | { readonly type: 'dismiss-notification'; readonly id: string };
+  | Intent<`confirm-${ConfirmationKind}`, ConfirmationReference>
+  | Intent<'preview-frequency' | 'commit-frequency', { frequencyHz: number }>
+  | Exclude<
+      TherapySessionChange,
+      { type: 'set-frequency' | 'confirm-am-projection' }
+    >
+  | Intent<'preview-hearing-correction', { value: HearingCorrectionId }>
+  | PresetEdit
+  | Intent<
+      | 'delete-preset'
+      | 'undo-delete-preset'
+      | 'load-preset'
+      | 'revert-preset'
+      | 'dismiss-notification',
+      { id: string }
+    >
+  | Intent<
+      'resolve-storage-conflict',
+      ConfirmationReference & {
+        resolution: 'load-external' | 'overwrite-local';
+      }
+    >
+  | Intent<'cancel-confirmation', { confirmationId: string }>
+  | Intent<
+      | 'cancel-frequency-preview'
+      | 'preview-matching-stimulus'
+      | 'start-therapy'
+      | 'pause-therapy'
+      | 'continue-therapy'
+      | 'stop-playback'
+      | 'retry-playback'
+      | 'request-reset-local-data'
+      | 'download-recovery-data'
+      | 'retry-persistence'
+    >;
 
 export interface FrequencyWorkspace {
   getSnapshot(): WorkspaceSnapshot;

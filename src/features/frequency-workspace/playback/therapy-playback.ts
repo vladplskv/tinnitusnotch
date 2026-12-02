@@ -3,17 +3,18 @@ import type {
   SpectrumFrameMetadata,
   TherapyPlayback,
   TherapyPlaybackError,
-  TherapyPlaybackIntent,
-  TherapyPlaybackSnapshot,
-  TherapyPlaybackSource,
+  TherapyPlaybackSnapshot as Snapshot,
 } from './contracts';
 import type {
-  PlaybackSourceConfiguration,
-  PlaybackSourceFactory,
+  PlaybackSourceConfiguration as Configuration,
+  PlaybackSourceFactory as Factory,
   RunningPlaybackSource,
+  SourceDescription,
 } from './sources/contracts';
 
-const SPECTRUM_METADATA: SpectrumFrameMetadata = Object.freeze({
+const ignore = () => undefined;
+
+export const SPECTRUM_METADATA: SpectrumFrameMetadata = Object.freeze({
   sampleRate: 0,
   fftSize: 8_192,
   minDecibels: -100,
@@ -21,18 +22,16 @@ const SPECTRUM_METADATA: SpectrumFrameMetadata = Object.freeze({
   smoothing: 0.8,
 });
 
-type SourceFactoryLoader = () => Promise<PlaybackSourceFactory>;
-
 export interface TherapyPlaybackDependencies {
   readonly createContext: (options?: AudioContextOptions) => AudioContext;
-  readonly loadMatchingStimulusFactory: SourceFactoryLoader;
+  readonly loadMatchingStimulusFactory: () => Promise<Factory>;
   readonly loadTherapyFilterFactory: (
     filterId: TherapyFilterId,
-  ) => Promise<PlaybackSourceFactory>;
+  ) => Promise<Factory>;
   readonly transitionSeconds?: number;
 }
 
-interface SharedAudioGraph {
+interface Graph {
   readonly context: AudioContext;
   readonly masterGain: GainNode;
   readonly analyser: AnalyserNode;
@@ -41,75 +40,65 @@ interface SharedAudioGraph {
 interface ActiveSource {
   readonly running: RunningPlaybackSource;
   readonly outputGain: GainNode;
-  readonly factory: PlaybackSourceFactory;
-  readonly snapshotSource: Exclude<TherapyPlaybackSource, { kind: 'none' }>;
-  configuration: PlaybackSourceConfiguration;
+  readonly factory: Factory;
+  configuration: Configuration;
 }
 
-interface CapturedGestureResume {
-  readonly graph: SharedAudioGraph | null;
-  readonly promise: Promise<void>;
+function filterOf(configuration: Configuration) {
+  return configuration.kind === 'therapy-filter'
+    ? configuration.filterId
+    : null;
 }
 
-function defaultDependencies(): TherapyPlaybackDependencies {
+function setMasterGain(graph: Graph, value: number) {
+  graph.masterGain.gain.setTargetAtTime(value, graph.context.currentTime, 0.01);
+}
+
+function therapy(session: TherapySession): Configuration {
   return {
-    createContext(options) {
-      try {
-        return new AudioContext(options);
-      } catch (error) {
-        if ((error as { name?: string }).name !== 'NotSupportedError')
-          throw error;
-        return new AudioContext();
-      }
-    },
-    async loadMatchingStimulusFactory() {
-      const module =
-        await import('./sources/matching-stimulus/matching-stimulus-source');
-      return module.matchingStimulusSourceFactory;
-    },
-    async loadTherapyFilterFactory(filterId) {
-      if (filterId === 'white-noise') {
-        const module = await import('./sources/white-noise/white-noise-source');
-        return module.whiteNoiseSourceFactory;
-      }
-      if (filterId === 'cr-neuromodulation') {
-        const module =
-          await import('./sources/cr-neuromodulation/cr-neuromodulation-source');
-        return module.crNeuromodulationSourceFactory;
-      }
-
-      const module =
-        await import('./sources/decorrelating-am/decorrelating-am-source');
-      return module.decorrelatingAMSourceFactory;
-    },
-    transitionSeconds: 0.03,
+    kind: 'therapy-filter',
+    filterId: session.selectedFilterId,
+    session,
   };
 }
 
-function sourceForConfiguration(
-  configuration: PlaybackSourceConfiguration,
-): Exclude<TherapyPlaybackSource, { kind: 'none' }> {
-  if (configuration.kind === 'matching-stimulus') {
-    return { kind: 'matching-stimulus' };
-  }
-  if (configuration.kind === 'hearing-correction-preview') {
-    return {
-      kind: 'hearing-correction-preview',
-      hearingCorrection: configuration.hearingCorrection,
-    };
-  }
-  return { kind: 'therapy-filter', filterId: configuration.filterId };
-}
+const defaultDependencies: TherapyPlaybackDependencies = {
+  createContext(options) {
+    try {
+      return new AudioContext(options);
+    } catch (error) {
+      if ((error as { name?: string }).name !== 'NotSupportedError')
+        throw error;
+      return new AudioContext();
+    }
+  },
+  async loadMatchingStimulusFactory() {
+    return (
+      await import('./sources/matching-stimulus/matching-stimulus-source')
+    ).matchingStimulusSourceFactory;
+  },
+  async loadTherapyFilterFactory(filterId) {
+    switch (filterId) {
+      case 'white-noise':
+        return (await import('./sources/white-noise/white-noise-source'))
+          .whiteNoiseSourceFactory;
+      case 'cr-neuromodulation':
+        return (
+          await import('./sources/cr-neuromodulation/cr-neuromodulation-source')
+        ).crNeuromodulationSourceFactory;
+      default:
+        return (
+          await import('./sources/decorrelating-am/decorrelating-am-source')
+        ).decorrelatingAMSourceFactory;
+    }
+  },
+};
 
-function requiresExplicitRestart(
-  previous: TherapySession,
-  next: TherapySession,
-): boolean {
-  return (
-    previous.selectedFilterId === 'decorrelating-am' &&
-    previous.filterSettings['decorrelating-am'].hearingCorrection !==
-      next.filterSettings['decorrelating-am'].hearingCorrection
-  );
+function describeSource(config: Configuration): SourceDescription {
+  const { kind } = config;
+  if (kind === 'therapy-filter') return { kind, filterId: config.filterId };
+  if (kind === 'matching-stimulus') return { kind };
+  return { kind, hearingCorrection: config.hearingCorrection };
 }
 
 function isUserGestureError(error: unknown): boolean {
@@ -117,23 +106,21 @@ function isUserGestureError(error: unknown): boolean {
   return name === 'NotAllowedError' || name === 'InvalidStateError';
 }
 
-function wait(seconds: number): Promise<void> {
-  if (seconds <= 0) return Promise.resolve();
-  return new Promise(resolve => setTimeout(resolve, seconds * 1_000));
-}
-
 export function createTherapyPlayback(
   dependencyOverrides?: Partial<TherapyPlaybackDependencies>,
 ): TherapyPlayback {
-  const dependencies = { ...defaultDependencies(), ...dependencyOverrides };
-  const transitionSeconds = dependencies.transitionSeconds ?? 0.03;
-  const listeners = new Set<(snapshot: TherapyPlaybackSnapshot) => void>();
-  const filterFactoryCache = new Map<TherapyFilterId, PlaybackSourceFactory>();
+  const dependencies = { ...defaultDependencies, ...dependencyOverrides };
+  const fade = dependencies.transitionSeconds ?? 0.03;
+  const waitForFade = () =>
+    fade <= 0
+      ? Promise.resolve()
+      : new Promise<void>(resolve => setTimeout(resolve, fade * 1_000));
+  const listeners = new Set<(snapshot: Snapshot) => void>();
+  const factories = new Map<TherapyFilterId | null, Factory>();
   const unavailableFilters = new Set<TherapyFilterId>();
-  let matchingFactory: PlaybackSourceFactory | null = null;
-  let graph: SharedAudioGraph | null = null;
+  let graph: Graph | null = null;
   let active: ActiveSource | null = null;
-  let snapshot: TherapyPlaybackSnapshot = {
+  let snapshot: Snapshot = {
     status: 'stopped',
     source: { kind: 'none' },
     error: null,
@@ -148,82 +135,57 @@ export function createTherapyPlayback(
   let liveUpdateScheduled = false;
 
   function publish(
-    next: Partial<Omit<TherapyPlaybackSnapshot, 'spectrum'>>,
-  ): void {
-    snapshot = { ...snapshot, ...next };
+    status: Snapshot['status'],
+    error = snapshot.error,
+    source = snapshot.source,
+  ) {
+    snapshot = { ...snapshot, status, source, error };
     for (const listener of listeners) listener(snapshot);
   }
 
-  function enqueue(command: () => Promise<void>): void {
-    commandQueue = commandQueue.then(command).catch(error => {
-      if (disposed) return;
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: {
-          code: 'source-failed',
-          filterId: null,
-          recoverable: true,
-          cause: error,
-        },
-      });
-    });
+  function clearSource(error: TherapyPlaybackError | null = null) {
+    publish(error ? 'error' : 'stopped', error, { kind: 'none' });
   }
 
-  function normalizeError(
-    error: unknown,
+  function failure(
+    cause: unknown,
     filterId: TherapyFilterId | null,
-    contextFailure = false,
+    code: TherapyPlaybackError['code'] = isUserGestureError(cause)
+      ? 'user-gesture-required'
+      : filterId
+        ? 'filter-unavailable'
+        : 'source-failed',
   ): TherapyPlaybackError {
-    return {
-      code: contextFailure
-        ? 'audio-context-failed'
-        : isUserGestureError(error)
-          ? 'user-gesture-required'
-          : filterId
-            ? 'filter-unavailable'
-            : 'source-failed',
-      filterId,
-      recoverable: true,
-      cause: error,
-    };
+    return { code, filterId, recoverable: true, cause };
+  }
+
+  function enqueue(command: () => void | Promise<void>) {
+    commandQueue = commandQueue.then(command).catch(error => {
+      if (!disposed) clearSource(failure(error, null, 'source-failed'));
+    });
   }
 
   async function handleContextStateChange(): Promise<void> {
     if (!graph || intentionalContextTransition || disposed) return;
 
-    const contextState = graph.context.state as string;
-    if (
-      (contextState === 'suspended' || contextState === 'interrupted') &&
-      snapshot.status === 'playing' &&
-      active?.snapshotSource.kind === 'therapy-filter'
-    ) {
-      publish({ status: 'paused' });
-    } else if (
-      (contextState === 'suspended' || contextState === 'interrupted') &&
-      snapshot.status === 'previewing'
-    ) {
+    const state: string = graph.context.state;
+    const suspended = state === 'suspended' || state === 'interrupted';
+    if (suspended && snapshot.status === 'playing') {
+      publish('paused');
+    } else if (suspended && snapshot.status === 'previewing') {
       await stopActive(false);
-    } else if (contextState === 'closed' && active) {
+    } else if (state === 'closed' && active) {
       const closedActive = active;
       active = null;
-      await closedActive.running.dispose().catch(() => undefined);
+      await closedActive.running.dispose().catch(ignore);
       closedActive.outputGain.disconnect();
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: normalizeError(
-          new Error('AudioContext closed during playback'),
-          closedActive.snapshotSource.kind === 'therapy-filter'
-            ? closedActive.snapshotSource.filterId
-            : null,
-          true,
-        ),
-      });
+      const error = new Error('AudioContext closed during playback');
+      const filterId = filterOf(closedActive.configuration);
+      clearSource(failure(error, filterId, 'audio-context-failed'));
     }
   }
 
-  function ensureGraph(): SharedAudioGraph {
+  function ensureGraph(): Graph {
     if (graph && graph.context.state !== 'closed') return graph;
 
     const context = dependencies.createContext({ sampleRate: 44_100 });
@@ -244,448 +206,284 @@ export function createTherapyPlayback(
     return graph;
   }
 
-  function captureGestureResume(): CapturedGestureResume {
+  // resume() must run in the event handler, even if an earlier command is waiting.
+  function captureGestureResume() {
+    let captured: Graph | undefined;
+    let promise: Promise<void>;
     try {
-      const capturedGraph = ensureGraph();
-      const promise = capturedGraph.context.resume();
-      void promise.catch(() => undefined);
-      return { graph: capturedGraph, promise };
+      captured = ensureGraph();
+      promise = captured.context.resume();
     } catch (error) {
-      const promise = Promise.reject(error);
-      void promise.catch(() => undefined);
-      return { graph: null, promise };
+      promise = Promise.reject(error);
     }
+    void promise.catch(ignore);
+    return { graph: captured, promise };
   }
 
-  async function loadFactory(
-    configuration: PlaybackSourceConfiguration,
-  ): Promise<PlaybackSourceFactory> {
-    if (configuration.kind !== 'therapy-filter') {
-      matchingFactory ??= await dependencies.loadMatchingStimulusFactory();
-      return matchingFactory;
-    }
+  function suspend(context: AudioContext) {
+    intentionalContextTransition = true;
+    return context.suspend();
+  }
 
-    const cached = filterFactoryCache.get(configuration.filterId);
+  async function loadFactory(filterId: TherapyFilterId | null) {
+    const cached = factories.get(filterId);
     if (cached) return cached;
-    const loaded = await dependencies.loadTherapyFilterFactory(
-      configuration.filterId,
-    );
-    filterFactoryCache.set(configuration.filterId, loaded);
-    return loaded;
+    const factory = filterId
+      ? await dependencies.loadTherapyFilterFactory(filterId)
+      : await dependencies.loadMatchingStimulusFactory();
+    factories.set(filterId, factory);
+    return factory;
+  }
+
+  function fadeOut(gain: AudioParam, now: number) {
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(gain.value, now);
+    gain.linearRampToValueAtTime(0, now + fade);
   }
 
   async function stopActive(suspendContext: boolean): Promise<void> {
     const current = active;
-    if (!current) {
-      publish({ status: 'stopped', source: { kind: 'none' }, error: null });
-      if (suspendContext && graph?.context.state === 'running') {
-        intentionalContextTransition = true;
-        await graph.context.suspend().catch(() => undefined);
-        intentionalContextTransition = false;
-      }
-      return;
+    if (current) {
+      publish('stopping', null);
+      fadeOut(current.outputGain.gain, graph?.context.currentTime ?? 0);
+      await waitForFade();
+      active = null;
+      await current.running.dispose().catch(ignore);
+      current.outputGain.disconnect();
+    } else {
+      clearSource();
     }
-
-    publish({ status: 'stopping', error: null });
-    const now = graph?.context.currentTime ?? 0;
-    current.outputGain.gain.cancelScheduledValues(now);
-    current.outputGain.gain.setValueAtTime(current.outputGain.gain.value, now);
-    current.outputGain.gain.linearRampToValueAtTime(0, now + transitionSeconds);
-    await wait(transitionSeconds);
-    if (active === current) active = null;
-    await current.running.dispose().catch(() => undefined);
-    current.outputGain.disconnect();
-
     if (suspendContext && graph?.context.state === 'running') {
-      intentionalContextTransition = true;
-      await graph.context.suspend().catch(() => undefined);
+      await suspend(graph.context).catch(ignore);
       intentionalContextTransition = false;
     }
-    publish({ status: 'stopped', source: { kind: 'none' }, error: null });
+    if (current) clearSource();
   }
 
-  async function start(
-    token: number,
-    configuration: PlaybackSourceConfiguration,
-    masterGain: number,
-    capturedResume: CapturedGestureResume,
-  ): Promise<void> {
-    if (disposed || token !== operationToken) return;
-    const filterId =
-      configuration.kind === 'therapy-filter' ? configuration.filterId : null;
-    if (filterId && unavailableFilters.has(filterId)) {
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: normalizeError(
-          new Error('Therapy Filter is unavailable until Retry'),
-          filterId,
-        ),
-      });
-      return;
-    }
-
-    publish({
-      status: 'starting',
-      source: sourceForConfiguration(configuration),
-      error: null,
-    });
-
-    if (active) await stopActive(false);
-    if (disposed || token !== operationToken) return;
-
-    const sharedGraph = capturedResume.graph;
-    try {
-      await capturedResume.promise;
-      if (!sharedGraph) {
-        throw new Error('AudioContext was not created');
+  async function activate(
+    configuration: Configuration,
+    gesture?: {
+      token: number;
+      masterGain: number;
+      captured: ReturnType<typeof captureGestureResume>;
+    },
+  ) {
+    const previous = gesture ? null : active;
+    const shared = gesture ? gesture.captured.graph : graph;
+    const filterId = filterOf(configuration);
+    const superseded = () =>
+      gesture && (disposed || gesture.token !== operationToken);
+    if (gesture) {
+      if (superseded()) return;
+      if (filterId && unavailableFilters.has(filterId)) {
+        const error = new Error('Therapy Filter is unavailable until Retry');
+        return clearSource(failure(error, filterId));
       }
-    } catch (error) {
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: normalizeError(error, filterId, !isUserGestureError(error)),
-      });
-      return;
+      publish('starting', null, describeSource(configuration));
+      if (active) await stopActive(false);
+      if (superseded()) return;
+      try {
+        await gesture.captured.promise;
+      } catch (error) {
+        const code = isUserGestureError(error)
+          ? 'user-gesture-required'
+          : 'audio-context-failed';
+        return clearSource(failure(error, filterId, code));
+      }
     }
-
-    const abort = new AbortController();
-    pendingAbort = abort;
-    const outputGain = sharedGraph.context.createGain();
-    outputGain.gain.value = 0;
-    outputGain.connect(sharedGraph.masterGain);
+    if (!shared) return;
+    const { context } = shared;
+    const controller = new AbortController();
+    pendingAbort = controller;
+    const { signal } = controller;
+    const output = context.createGain();
+    output.gain.value = 0;
+    output.connect(shared.masterGain);
+    const stale = () => signal.aborted || superseded();
     let running: RunningPlaybackSource | null = null;
-
     try {
-      const factory = await loadFactory(configuration);
-      abort.signal.throwIfAborted();
+      const factory = previous?.factory ?? (await loadFactory(filterId));
+      if (!previous) signal.throwIfAborted();
       running = await factory.create({
-        context: sharedGraph.context,
-        output: outputGain,
+        context,
+        output,
         configuration,
-        signal: abort.signal,
+        signal,
       });
-      if (abort.signal.aborted || token !== operationToken || disposed) {
+      if (stale()) {
         await running.dispose();
-        outputGain.disconnect();
+        output.disconnect();
         return;
       }
 
-      sharedGraph.masterGain.gain.setTargetAtTime(
-        masterGain,
-        sharedGraph.context.currentTime,
-        0.01,
-      );
-      outputGain.gain.setValueAtTime(0, sharedGraph.context.currentTime);
-      outputGain.gain.linearRampToValueAtTime(
+      if (gesture) setMasterGain(shared, gesture.masterGain);
+      const now =
+        previous && graph ? graph.context.currentTime : context.currentTime;
+      output.gain.setValueAtTime(0, now);
+      output.gain.linearRampToValueAtTime(
         1,
-        sharedGraph.context.currentTime + transitionSeconds,
+        (previous ? now : context.currentTime) + fade,
       );
-      active = {
-        running,
-        outputGain,
-        factory,
-        configuration,
-        snapshotSource: sourceForConfiguration(configuration),
-      };
-      publish({
-        status:
+      if (previous) fadeOut(previous.outputGain.gain, now);
+      active = { running, factory, outputGain: output, configuration };
+
+      if (previous) {
+        await waitForFade();
+        await previous.running.dispose();
+        previous.outputGain.disconnect();
+      } else {
+        publish(
           configuration.kind === 'therapy-filter' ? 'playing' : 'previewing',
-        source: sourceForConfiguration(configuration),
-        error: null,
-      });
+          null,
+          describeSource(configuration),
+        );
+      }
     } catch (error) {
-      if (running) await running.dispose().catch(() => undefined);
-      outputGain.disconnect();
-      if (abort.signal.aborted || token !== operationToken || disposed) return;
+      if (!previous && running) await running.dispose().catch(ignore);
+      output.disconnect();
+      if (previous) await stopActive(false);
+      else if (stale()) return;
       if (filterId) unavailableFilters.add(filterId);
-      if (sharedGraph.context.state === 'running') {
-        intentionalContextTransition = true;
-        await sharedGraph.context.suspend().catch(() => undefined);
+      if (!previous && context.state === 'running') {
+        await suspend(context).catch(ignore);
         intentionalContextTransition = false;
       }
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: normalizeError(error, filterId),
-      });
+      clearSource(failure(error, filterId));
     } finally {
-      if (pendingAbort === abort) pendingAbort = null;
-    }
-  }
-
-  async function replaceActiveSource(
-    nextConfiguration: PlaybackSourceConfiguration,
-  ): Promise<void> {
-    const previous = active;
-    if (!previous || !graph) return;
-    const abort = new AbortController();
-    pendingAbort = abort;
-    const outputGain = graph.context.createGain();
-    outputGain.gain.value = 0;
-    outputGain.connect(graph.masterGain);
-
-    try {
-      const running = await previous.factory.create({
-        context: graph.context,
-        output: outputGain,
-        configuration: nextConfiguration,
-        signal: abort.signal,
-      });
-      if (abort.signal.aborted || active !== previous) {
-        await running.dispose();
-        outputGain.disconnect();
-        return;
-      }
-
-      const now = graph.context.currentTime;
-      outputGain.gain.setValueAtTime(0, now);
-      outputGain.gain.linearRampToValueAtTime(1, now + transitionSeconds);
-      previous.outputGain.gain.cancelScheduledValues(now);
-      previous.outputGain.gain.setValueAtTime(
-        previous.outputGain.gain.value,
-        now,
-      );
-      previous.outputGain.gain.linearRampToValueAtTime(
-        0,
-        now + transitionSeconds,
-      );
-      active = {
-        ...previous,
-        running,
-        outputGain,
-        configuration: nextConfiguration,
-      };
-      await wait(transitionSeconds);
-      await previous.running.dispose();
-      previous.outputGain.disconnect();
-    } catch (error) {
-      outputGain.disconnect();
-      await stopActive(false);
-      const filterId =
-        nextConfiguration.kind === 'therapy-filter'
-          ? nextConfiguration.filterId
-          : null;
-      if (filterId) unavailableFilters.add(filterId);
-      publish({
-        status: 'error',
-        source: { kind: 'none' },
-        error: normalizeError(error, filterId),
-      });
-    } finally {
-      if (pendingAbort === abort) pendingAbort = null;
+      if (pendingAbort === controller) pendingAbort = null;
     }
   }
 
   async function applyLiveSession(session: TherapySession): Promise<void> {
     if (!active || !graph) return;
 
-    graph.masterGain.gain.setTargetAtTime(
-      session.masterGain,
-      graph.context.currentTime,
-      0.01,
-    );
-    if (active.configuration.kind === 'matching-stimulus') {
-      const nextConfiguration: PlaybackSourceConfiguration = {
-        kind: 'matching-stimulus',
-        match: session.tinnitusMatch,
-      };
-      const result = active.running.applyLiveConfiguration(nextConfiguration);
-      if (result.kind === 'replace') {
-        await replaceActiveSource(nextConfiguration);
-      } else if (active) {
-        active.configuration = nextConfiguration;
+    setMasterGain(graph, session.masterGain);
+    const previous = active.configuration;
+    if (previous.kind === 'hearing-correction-preview') return;
+    if (previous.kind === 'therapy-filter') {
+      const id = 'decorrelating-am';
+      const correction = (source: TherapySession) =>
+        source.filterSettings[id].hearingCorrection;
+      if (
+        previous.filterId !== session.selectedFilterId ||
+        (previous.session.selectedFilterId === id &&
+          correction(previous.session) !== correction(session))
+      ) {
+        await stopActive(true);
+        return;
       }
-      return;
     }
-    if (active.configuration.kind === 'hearing-correction-preview') return;
-
-    if (active.configuration.filterId !== session.selectedFilterId) {
-      await stopActive(true);
-      return;
-    }
-
-    if (requiresExplicitRestart(active.configuration.session, session)) {
-      await stopActive(true);
-      return;
-    }
-
-    const nextConfiguration: PlaybackSourceConfiguration = {
-      kind: 'therapy-filter',
-      filterId: session.selectedFilterId,
-      session,
-    };
-    const result = active.running.applyLiveConfiguration(nextConfiguration);
+    const next: Configuration =
+      previous.kind === 'matching-stimulus'
+        ? { kind: 'matching-stimulus', match: session.tinnitusMatch }
+        : therapy(session);
+    const result = active.running.applyLiveConfiguration(next);
     if (result.kind === 'replace') {
-      await replaceActiveSource(nextConfiguration);
-    } else if (active) {
-      active.configuration = nextConfiguration;
-    }
-  }
-
-  async function flushLiveSessions(): Promise<void> {
-    try {
-      while (pendingLiveSession) {
-        const session = pendingLiveSession;
-        pendingLiveSession = null;
-        await applyLiveSession(session);
-      }
-    } finally {
-      liveUpdateScheduled = false;
-      if (pendingLiveSession) {
-        liveUpdateScheduled = true;
-        enqueue(flushLiveSessions);
-      }
-    }
+      await activate(next);
+    } else active.configuration = next;
   }
 
   function scheduleLiveSession(session: TherapySession): void {
     pendingLiveSession = session;
     if (liveUpdateScheduled) return;
     liveUpdateScheduled = true;
-    enqueue(flushLiveSessions);
+    enqueue(async () => {
+      try {
+        while (pendingLiveSession) {
+          const latest = pendingLiveSession;
+          pendingLiveSession = null;
+          await applyLiveSession(latest);
+        }
+      } finally {
+        liveUpdateScheduled = false;
+        if (pendingLiveSession) scheduleLiveSession(pendingLiveSession);
+      }
+    });
   }
 
-  function dispatch(intent: TherapyPlaybackIntent): void {
-    if (disposed) return;
+  function supersede(reason = 'Superseded') {
+    operationToken++;
+    pendingAbort?.abort(new DOMException(reason, 'AbortError'));
+    return operationToken;
+  }
 
+  function start(configuration: Configuration, masterGain: number) {
+    const token = supersede();
+    const captured = captureGestureResume();
+    enqueue(() => activate(configuration, { token, masterGain, captured }));
+  }
+
+  async function changePause(resume?: ReturnType<typeof captureGestureResume>) {
     if (
-      intent.type === 'start-therapy' ||
-      intent.type === 'preview-matching-stimulus' ||
-      intent.type === 'preview-hearing-correction' ||
-      intent.type === 'stop'
-    ) {
-      operationToken += 1;
-      pendingAbort?.abort(new DOMException('Superseded', 'AbortError'));
-    }
-
-    switch (intent.type) {
-      case 'start-therapy': {
-        const token = operationToken;
-        const capturedResume = captureGestureResume();
-        enqueue(() =>
-          start(
-            token,
-            {
-              kind: 'therapy-filter',
-              filterId: intent.session.selectedFilterId,
-              session: intent.session,
-            },
-            intent.session.masterGain,
-            capturedResume,
-          ),
-        );
-        break;
+      !graph ||
+      !active ||
+      snapshot.status !== (resume ? 'paused' : 'playing')
+    )
+      return;
+    try {
+      if (resume) {
+        await resume.promise;
+        publish('playing', null);
+      } else {
+        await suspend(graph.context);
+        intentionalContextTransition = false;
+        publish('paused');
       }
-      case 'preview-matching-stimulus': {
-        const token = operationToken;
-        const capturedResume = captureGestureResume();
-        enqueue(() =>
-          start(
-            token,
+    } catch (error) {
+      if (!resume) intentionalContextTransition = false;
+      const code = resume ? undefined : 'audio-context-failed';
+      publish(
+        resume ? 'paused' : 'error',
+        failure(error, filterOf(active.configuration), code),
+      );
+    }
+  }
+
+  return {
+    dispatch(intent) {
+      if (disposed) return;
+      switch (intent.type) {
+        case 'start-therapy':
+          return start(therapy(intent.session), intent.session.masterGain);
+        case 'preview-matching-stimulus':
+          return start(
             { kind: 'matching-stimulus', match: intent.match },
             intent.masterGain,
-            capturedResume,
-          ),
-        );
-        break;
-      }
-      case 'preview-hearing-correction': {
-        const token = operationToken;
-        const capturedResume = captureGestureResume();
-        enqueue(() =>
-          start(
-            token,
+          );
+        case 'preview-hearing-correction':
+          return start(
             {
               kind: 'hearing-correction-preview',
               hearingCorrection: intent.hearingCorrection,
             },
             intent.masterGain,
-            capturedResume,
-          ),
-        );
-        break;
-      }
-      case 'apply-live-session':
-        scheduleLiveSession(intent.session);
-        break;
-      case 'pause':
-        enqueue(async () => {
-          if (
-            !graph ||
-            !active ||
-            snapshot.status !== 'playing' ||
-            active.snapshotSource.kind !== 'therapy-filter'
-          ) {
-            return;
-          }
-          try {
-            intentionalContextTransition = true;
-            await graph.context.suspend();
-            intentionalContextTransition = false;
-            publish({ status: 'paused' });
-          } catch (error) {
-            intentionalContextTransition = false;
-            publish({
-              status: 'error',
-              error: normalizeError(
-                error,
-                active.snapshotSource.kind === 'therapy-filter'
-                  ? active.snapshotSource.filterId
-                  : null,
-                true,
-              ),
-            });
-          }
-        });
-        break;
-      case 'continue':
-        if (!graph || !active || snapshot.status !== 'paused') break;
-        {
-          const capturedResume = captureGestureResume();
-          enqueue(async () => {
-            if (!graph || !active || snapshot.status !== 'paused') return;
-            try {
-              await capturedResume.promise;
-              publish({ status: 'playing', error: null });
-            } catch (error) {
-              publish({
-                status: 'paused',
-                error: normalizeError(
-                  error,
-                  active.snapshotSource.kind === 'therapy-filter'
-                    ? active.snapshotSource.filterId
-                    : null,
-                ),
-              });
-            }
-          });
+          );
+        case 'apply-live-session':
+          return scheduleLiveSession(intent.session);
+        case 'pause':
+          return enqueue(() => changePause());
+        case 'continue': {
+          if (!graph || !active || snapshot.status !== 'paused') return;
+          const resume = captureGestureResume();
+          return enqueue(() => changePause(resume));
         }
-        break;
-      case 'stop': {
-        const token = operationToken;
-        enqueue(() =>
-          token === operationToken ? stopActive(true) : Promise.resolve(),
-        );
-        break;
+        case 'stop': {
+          const token = supersede();
+          return enqueue(() =>
+            token === operationToken ? stopActive(true) : Promise.resolve(),
+          );
+        }
+        case 'retry':
+          if (intent.filterId) unavailableFilters.delete(intent.filterId);
+          return publish(active ? snapshot.status : 'stopped', null);
       }
-      case 'retry':
-        if (intent.filterId) unavailableFilters.delete(intent.filterId);
-        publish({ status: active ? snapshot.status : 'stopped', error: null });
-        break;
-    }
-  }
-
-  return {
-    getSnapshot() {
-      return snapshot;
     },
+    getSnapshot: () => snapshot,
     subscribe(listener) {
       if (disposed) return () => undefined;
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    dispatch,
     readSpectrum(target) {
       if (
         graph &&
@@ -702,23 +500,22 @@ export function createTherapyPlayback(
     async dispose() {
       if (disposed) return;
       disposed = true;
-      operationToken += 1;
       pendingLiveSession = null;
-      pendingAbort?.abort(new DOMException('Disposed', 'AbortError'));
+      supersede('Disposed');
       await commandQueue;
       if (active) {
         const current = active;
         active = null;
-        await current.running.dispose().catch(() => undefined);
+        await current.running.dispose().catch(ignore);
         current.outputGain.disconnect();
       }
       if (graph && graph.context.state !== 'closed') {
         graph.context.onstatechange = null;
-        await graph.context.close().catch(() => undefined);
+        await graph.context.close().catch(ignore);
       }
       graph = null;
       listeners.clear();
-      publish({ status: 'stopped', source: { kind: 'none' }, error: null });
+      clearSource();
     },
   };
 }

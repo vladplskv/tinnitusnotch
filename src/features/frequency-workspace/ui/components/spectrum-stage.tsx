@@ -1,58 +1,28 @@
-/*
- * The spectrum as an instrument: the Frequency Visualization with live
- * handles on top. Drag the orange line to set the frequency, drag the white
- * notch edges to set the width, and during an AM hearing check the 17
- * control frequencies sit on the graph as dots.
- */
-import { clampCRTinnitusFrequency } from '../../model/cr-neuromodulation';
+import { PLOT_TOP, PLOT_BOTTOM } from '../../visualization/renderer';
+import { sessionNotch, notchEdges } from '../../visualization/overlays';
 import { FrequencyVisualization } from './frequency-visualization';
 import {
   frequencyAtPosition,
   frequencyPosition,
 } from '../../visualization/frequency-scale';
-import { formatHzShort } from '../format';
-import { For, Show, createSignal, onSettled } from 'solid-js';
-import type { HearingCheck } from './hearing-check';
+import { Button } from '@ui-sdk/solid/button';
+import { Show, createMemo } from 'solid-js';
 import {
+  HearingFrequencies,
+  type HearingWorkspaceProps,
+} from './hearing-check';
+import {
+  arrowStep,
+  displayedFrequency,
   haptic,
   octaveText,
   qFromOctaves,
-  type WorkspaceProps,
 } from './controls';
 
-/* Matches the canvas renderer's plot insets. */
-const PLOT_TOP = 10;
-const PLOT_BOTTOM = 26;
-
-type StageProps = WorkspaceProps & {
-  /** Hearing check whose frequencies show as dots while it runs (AM). */
-  readonly check?: HearingCheck;
-};
-
-/**
- * The frequency graph with direct handles: drag the orange line to set the
- * frequency, drag the white notch edges to set the width, tap a dot to
- * check how well you hear that frequency.
- */
-export function SpectrumStage(props: StageProps) {
-  let wrapper: HTMLDivElement | undefined;
-  const [plot, setPlot] = createSignal({
-    left: 0,
-    top: 0,
-    width: 0,
-    height: 0,
-  });
-  const caps = () => props.snapshot.capabilities;
-  const isAM = () => props.session.selectedFilterId === 'decorrelating-am';
-  /* White Noise and CR with notched noise both have a draggable notch. */
-  const hasNotch = () =>
-    props.session.selectedFilterId === 'white-noise' ||
-    (props.session.selectedFilterId === 'cr-neuromodulation' &&
-      props.session.filterSettings['cr-neuromodulation'].notchedNoise);
-  const q = () =>
-    props.session.selectedFilterId === 'cr-neuromodulation'
-      ? props.session.filterSettings['cr-neuromodulation'].notchQ
-      : props.session.filterSettings['white-noise'].q;
+export function SpectrumStage(props: HearingWorkspaceProps) {
+  const notch = createMemo(() =>
+    sessionNotch(props.session, displayedFrequency(props)),
+  );
   const setQ = (value: number) =>
     props.dispatch({
       type:
@@ -61,168 +31,84 @@ export function SpectrumStage(props: StageProps) {
           : 'set-white-noise-q',
       value,
     });
-  const frequency = () =>
-    props.snapshot.previewFrequencyHz ??
-    props.session.tinnitusMatch.frequencyHz;
-  /* The control frequencies appear only while a hearing check runs. */
   const showDots = () =>
-    props.check !== undefined && isAM() && props.check.index() !== null;
+    props.session.selectedFilterId === 'decorrelating-am' &&
+    props.check.index() !== null;
 
-  onSettled(() => {
-    const element = wrapper?.querySelector<HTMLElement>('.fw-viz__plot');
-    if (!element || !wrapper) return;
-    const measure = () => {
-      const outer = wrapper!.getBoundingClientRect();
-      const inner = element.getBoundingClientRect();
-      setPlot({
-        left: inner.left - outer.left,
-        top: inner.top - outer.top,
-        width: inner.width,
-        height: inner.height,
-      });
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    observer.observe(wrapper);
-    return () => observer.disconnect();
-  });
+  const x = (hz: number) => `${frequencyPosition(hz, 100)}%`;
+  const edges = createMemo(() => notchEdges(notch().centerHz, notch().q));
 
-  /* The CR notch holds at the range edge, like the audio it shows. */
-  const notchCenter = () =>
-    props.session.selectedFilterId === 'cr-neuromodulation'
-      ? clampCRTinnitusFrequency(frequency())
-      : frequency();
-  const x = (hz: number) => frequencyPosition(hz, plot().width);
-  const notchEdges = () => {
-    const term = Math.sqrt(1 / (q() * q()) + 4);
-    return {
-      low: notchCenter() * ((term - 1 / q()) / 2),
-      high: notchCenter() * ((term + 1 / q()) / 2),
-    };
-  };
-
-  let edgeDrag: { pointerId: number } | null = null;
+  let draggingEdge = false;
   const dragEdge = (event: PointerEvent) => {
-    if (!edgeDrag) return;
+    if (!draggingEdge) return;
     const rect = (
       event.currentTarget as HTMLElement
     ).parentElement!.getBoundingClientRect();
     const hz = frequencyAtPosition(event.clientX - rect.left, rect.width);
-    const octaves = Math.max(0.05, 2 * Math.abs(Math.log2(hz / notchCenter())));
+    const octaves = Math.max(
+      0.05,
+      2 * Math.abs(Math.log2(hz / notch().centerHz)),
+    );
     setQ(qFromOctaves(octaves));
   };
 
   return (
-    <div
-      class="fw-stage"
-      ref={element => {
-        wrapper = element;
-      }}
-    >
-      <FrequencyVisualization
-        session={props.session}
-        previewFrequencyHz={props.snapshot.previewFrequencyHz}
-        selectedFilter={props.selectedFilter}
-        playback={props.snapshot.playback}
-        readSpectrum={props.readSpectrum}
-        onPreviewFrequency={frequencyHz =>
-          props.dispatch({ type: 'preview-frequency', frequencyHz })
-        }
-        onCommitFrequency={frequencyHz =>
-          props.dispatch({ type: 'commit-frequency', frequencyHz })
-        }
-      />
-      <div
-        class="fw-overlay"
-        style={{
-          left: `${plot().left}px`,
-          top: `${plot().top}px`,
-          width: `${plot().width}px`,
-          height: `${plot().height}px`,
-        }}
-      >
-        <Show when={hasNotch()}>
-          <For each={['low', 'high'] as const}>
-            {side => (
-              <button
-                type="button"
-                class="fw-edge"
-                aria-label={`Край выреза, ширина ${octaveText(q())}`}
+    <div class="fw-stage phone:[--plot-height:12rem] desktop:[--plot-height:11rem] relative [--plot-height:clamp(18rem,48vh,32rem)]">
+      <FrequencyVisualization {...props}>
+        <div class="pointer-events-none absolute inset-0 col-start-1 col-end-2 row-start-2 row-end-3">
+          <Show when={notch().enabled}>
+            {(['fromHz', 'toHz'] as const).map(side => (
+              <Button
+                class="fw-edge pointer-events-auto absolute -ml-4 w-8 cursor-ew-resize touch-none p-0"
+                aria-label={`Край выреза (${side === 'fromHz' ? 'нижний' : 'верхний'}), ширина ${octaveText(notch().q)}`}
                 style={{
-                  left: `${x(notchEdges()[side])}px`,
+                  left: x(edges()[side]),
                   top: `${PLOT_TOP}px`,
-                  height: `${plot().height - PLOT_TOP - PLOT_BOTTOM}px`,
+                  bottom: `${PLOT_BOTTOM}px`,
                 }}
                 onPointerDown={event => {
                   event.currentTarget.setPointerCapture(event.pointerId);
-                  edgeDrag = { pointerId: event.pointerId };
+                  draggingEdge = true;
                   haptic(8);
                 }}
                 onPointerMove={dragEdge}
                 onPointerUp={() => {
-                  edgeDrag = null;
+                  draggingEdge = false;
                   haptic(5);
                 }}
-                onPointerCancel={() => (edgeDrag = null)}
-                onLostPointerCapture={() => (edgeDrag = null)}
+                onPointerCancel={() => (draggingEdge = false)}
+                onLostPointerCapture={() => (draggingEdge = false)}
                 onKeyDown={event => {
-                  const factor =
-                    event.key === 'ArrowRight' || event.key === 'ArrowUp'
-                      ? 1.1
-                      : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
-                        ? 1 / 1.1
-                        : null;
-                  if (factor === null) return;
+                  const step = arrowStep(event.key);
+                  if (!step) return;
+                  const factor = step === 1 ? 1.1 : 1 / 1.1;
                   event.preventDefault();
-                  const wider = side === 'high' ? factor : 1 / factor;
-                  setQ(
-                    Math.min(
-                      5,
-                      Math.max(0.1, Math.round((q() / wider) * 100) / 100),
-                    ),
-                  );
+                  const wider = side === 'toHz' ? factor : 1 / factor;
+                  const next = Math.round((notch().q / wider) * 100) / 100;
+                  setQ(Math.min(5, Math.max(0.1, next)));
                 }}
               >
-                <span class="fw-edge__grip" />
-              </button>
-            )}
-          </For>
-          <Show when={!showDots()}>
+                <span class="fw-edge__grip absolute top-1/2 left-1/2 h-12 w-2.5 rounded-[999px]" />
+              </Button>
+            ))}
             <span
-              class="fw-notch-label"
-              style={{ left: `${x(notchCenter())}px` }}
+              class="fw-notch-label absolute bottom-[34px] rounded-[999px] px-2 py-0.5 text-(length:--text-xs) whitespace-nowrap"
+              style={{ left: x(notch().centerHz) }}
             >
-              вырез {octaveText(q())}
+              вырез {octaveText(notch().q)}
             </span>
           </Show>
-        </Show>
-        <Show when={showDots() && props.check}>
-          {check => (
+          <Show when={showDots()}>
             <div
-              class="fw-dots"
+              class="fw-dots phone:bottom-[34px] absolute inset-x-0 bottom-[38px] h-6 rounded-[999px]"
               role="group"
               aria-label="Слышимость частот: нажмите точку, чтобы проверить"
             >
-              <For each={check().entries()}>
-                {(entry, at) => (
-                  <button
-                    type="button"
-                    class="fw-dot"
-                    data-value={entry.value}
-                    data-current={check().index() === at() ? 'true' : undefined}
-                    style={{ left: `${x(entry.hz)}px` }}
-                    disabled={!caps().canEdit}
-                    title={formatHzShort(entry.hz)}
-                    aria-label={`${formatHzShort(entry.hz)}: ${entry.value === 'audible' ? 'слышу' : entry.value === 'inaudible' ? 'не слышу' : 'не проверено'}. Проверить`}
-                    onClick={() => check().start(at())}
-                  />
-                )}
-              </For>
+              <HearingFrequencies {...props} position={x} />
             </div>
-          )}
-        </Show>
-      </div>
+          </Show>
+        </div>
+      </FrequencyVisualization>
     </div>
   );
 }

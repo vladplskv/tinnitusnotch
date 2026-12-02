@@ -1,12 +1,14 @@
 export const WORKSPACE_STORAGE_KEY = 'tinnitusnotch.workspace.v1';
 
+type Unavailable = { readonly kind: 'unavailable'; readonly cause: unknown };
+type WriteFailure =
+  | Unavailable
+  | { readonly kind: 'conflict'; readonly currentRawValue: string | null };
+
 export type WorkspaceDocumentLoadResult =
   | { readonly kind: 'missing' }
   | { readonly kind: 'stored'; readonly rawValue: string }
-  | {
-      readonly kind: 'unavailable';
-      readonly cause: unknown;
-    };
+  | Unavailable;
 
 export interface WorkspaceDocumentCommitRequest {
   readonly rawValue: string;
@@ -16,19 +18,11 @@ export interface WorkspaceDocumentCommitRequest {
 
 export type WorkspaceDocumentCommitResult =
   | { readonly kind: 'committed'; readonly revision: number }
-  | {
-      readonly kind: 'conflict';
-      readonly currentRawValue: string | null;
-    }
-  | { readonly kind: 'unavailable'; readonly cause: unknown };
+  | WriteFailure;
 
 export type WorkspaceDocumentRemoveResult =
   | { readonly kind: 'removed' }
-  | {
-      readonly kind: 'conflict';
-      readonly currentRawValue: string | null;
-    }
-  | { readonly kind: 'unavailable'; readonly cause: unknown };
+  | WriteFailure;
 
 export interface WorkspaceDocumentExternalChange {
   readonly rawValue: string | null;

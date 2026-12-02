@@ -1,48 +1,37 @@
-import { createFrequencyWorkspace, type WorkspaceSnapshot } from '../index';
-import { Show, createSignal, onCleanup, onSettled } from 'solid-js';
+import { createFrequencyWorkspace, type FrequencyWorkspace } from '../index';
+import { Show, createSignal, onSettled } from 'solid-js';
 import { FrequencyWorkspaceView } from './frequency-workspace-view';
+import { WorkspaceBooting } from './components/workspace-feedback';
 
 export default function FrequencyWorkspacePage() {
-  const [snapshot, setSnapshot] = createSignal<WorkspaceSnapshot | null>(null);
-  let workspace: ReturnType<typeof createFrequencyWorkspace> | null = null;
-  let unsubscribe = () => {};
+  const [workspace, setWorkspace] = createSignal<{
+    model: FrequencyWorkspace;
+    snapshot: FrequencyWorkspace['getSnapshot'];
+  } | null>(null);
 
   onSettled(() => {
     if (typeof window === 'undefined') return;
-    workspace = createFrequencyWorkspace();
-    setSnapshot(workspace.getSnapshot());
-    unsubscribe = workspace.subscribe(setSnapshot);
-  });
-
-  onCleanup(() => {
-    unsubscribe();
-    const currentWorkspace = workspace;
-    workspace = null;
-    void currentWorkspace?.dispose();
+    const model = createFrequencyWorkspace();
+    const [snapshot, setSnapshot] = createSignal(model.getSnapshot());
+    const unsubscribe = model.subscribe(setSnapshot);
+    setWorkspace({ model, snapshot });
+    return () => {
+      unsubscribe();
+      void model.dispose();
+    };
   });
 
   return (
-    <Show when={snapshot() !== null} fallback={<ServerBootingShell />}>
-      <FrequencyWorkspaceView
-        snapshot={snapshot()!}
-        dispatch={intent => workspace?.dispatch(intent)}
-        readSpectrum={target =>
-          workspace?.readSpectrum(target) ?? snapshot()!.playback.spectrum
-        }
-      />
+    <Show
+      when={workspace()}
+      fallback={<WorkspaceBooting id="workspace-status" />}
+    >
+      {ready => (
+        <FrequencyWorkspaceView
+          {...ready().model}
+          snapshot={ready().snapshot()}
+        />
+      )}
     </Show>
-  );
-}
-
-function ServerBootingShell() {
-  return (
-    <main class="fw fw-centered" aria-busy="true">
-      <section class="fw-notice-panel" aria-labelledby="workspace-status">
-        <p class="fw-brand">Tinnitus Notch</p>
-        <div class="fw-notice-panel__pulse" aria-hidden="true" />
-        <h1 id="workspace-status">Загружаем настройки</h1>
-        <p>Звук не включится сам: вы запустите его, когда будете готовы.</p>
-      </section>
-    </main>
   );
 }

@@ -1,18 +1,23 @@
-/*
- * The player bar pinned to the bottom of the console: what is playing on
- * the left, stop and play/pause in the middle with a session timer, mute
- * and the app volume on the right.
- */
 import { FILTER_COPY, formatHz } from '../format';
+import { Button } from '@ui-sdk/solid/button';
+import {
+  Slider,
+  SliderControl,
+  SliderValue,
+  SliderTrack,
+  SliderThumb,
+} from '@ui-sdk/solid/slider';
+import { Toggle, ToggleIcon } from '@ui-sdk/solid/toggle';
 import { createSignal, onCleanup } from 'solid-js';
 import { getActiveBandStatus } from '../../playback/dsp/active-band';
 import { isCRTinnitusFrequency } from '../../model/cr-neuromodulation';
 import {
   Glyph,
-  haptic,
   playbackText,
   transportAction,
-  type WorkspaceProps,
+  haptic,
+  displayedFrequency,
+  type SessionProps,
 } from './controls';
 
 const DEFAULT_UNMUTED_GAIN = 0.3;
@@ -22,19 +27,15 @@ const clock = (seconds: number) => {
   return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
 };
 
-export function PlayerBar(
-  props: Omit<WorkspaceProps, 'readSpectrum' | 'selectedFilter'>,
-) {
+export function PlayerBar(props: SessionProps) {
   const caps = () => props.snapshot.capabilities;
   const status = () => props.snapshot.playback.status;
-  /* AM with no hearable band would only fail on start: say why instead. */
   const amBlocked = () =>
     props.session.selectedFilterId === 'decorrelating-am' &&
     getActiveBandStatus(props.session).blocked;
   const crBlocked = () =>
     props.session.selectedFilterId === 'cr-neuromodulation' &&
     !isCRTinnitusFrequency(frequency());
-  /* Why start is blocked, in full: it replaces the frequency and may wrap. */
   const blockedReason = () =>
     status() !== 'stopped'
       ? null
@@ -50,11 +51,8 @@ export function PlayerBar(
       : next;
   };
   const percent = () => Math.round(props.session.masterGain * 100);
-  const frequency = () =>
-    props.snapshot.previewFrequencyHz ??
-    props.session.tinnitusMatch.frequencyHz;
+  const frequency = () => displayedFrequency(props);
 
-  /* Therapy time: counts while playing, holds on pause, clears on stop. */
   const [elapsed, setElapsed] = createSignal(0);
   const timer = window.setInterval(() => {
     if (status() === 'playing') setElapsed(value => value + 1);
@@ -65,10 +63,10 @@ export function PlayerBar(
   let unmutedGain = DEFAULT_UNMUTED_GAIN;
   const setGain = (value: number) =>
     props.dispatch({ type: 'set-master-gain', value });
-  const toggleMute = () => {
+  const setMuted = (muted: boolean) => {
     haptic(8);
-    if (props.session.masterGain > 0) {
-      unmutedGain = props.session.masterGain;
+    if (muted) {
+      if (props.session.masterGain > 0) unmutedGain = props.session.masterGain;
       setGain(0);
     } else {
       setGain(unmutedGain || DEFAULT_UNMUTED_GAIN);
@@ -77,16 +75,24 @@ export function PlayerBar(
 
   return (
     <section class="fw-player" data-status={status()} aria-label="Плеер">
-      <div class="fw-player__now">
-        <span class="fw-player__art" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-          <span />
+      <div class="flex min-w-0 items-center gap-3">
+        <span
+          class="fw-player__art flex size-11 flex-none items-end justify-center gap-[3px] rounded-[0.6rem] p-2"
+          aria-hidden="true"
+        >
+          {[0, -300, -560, -150].map(delay => (
+            <span style={{ '--delay': delay + 'ms' }} />
+          ))}
         </span>
-        <div class="fw-player__meta" role="status">
+        <div
+          class="fw-player__meta grid min-w-0 leading-tight [&>*]:truncate [&>strong]:text-(length:--text-sm) [&>strong]:font-semibold"
+          role="status"
+        >
           <strong>{FILTER_COPY[props.session.selectedFilterId].name}</strong>
-          <small data-wrap={blockedReason() ? 'true' : undefined}>
+          <small
+            class="data-wrap:whitespace-normal"
+            data-wrap={blockedReason() ? 'true' : undefined}
+          >
             {blockedReason() ??
               `${formatHz(frequency())} · ${
                 action().intent === null && status() === 'stopped'
@@ -99,10 +105,9 @@ export function PlayerBar(
         </div>
       </div>
 
-      <div class="fw-player__transport">
-        <button
-          type="button"
-          class="fw-player__key"
+      <div class="flex items-center gap-3.5">
+        <Button
+          class="fw-player__key phone:size-11 size-10"
           aria-label="Стоп"
           title="Стоп"
           disabled={!caps().canStop}
@@ -112,10 +117,9 @@ export function PlayerBar(
           }}
         >
           <Glyph name="stop" />
-        </button>
-        <button
-          type="button"
-          class="fw-player__play"
+        </Button>
+        <Button
+          class="fw-player__play phone:size-12 size-14 [&_.fw-glyph]:size-5"
           data-state={action().state}
           aria-label={action().label}
           title={
@@ -140,42 +144,55 @@ export function PlayerBar(
                   : 'play'
             }
           />
-        </button>
-        <span class="fw-player__time" aria-label="Время терапии">
+        </Button>
+        <span
+          class="fw-caption fw-player__time phone:hidden min-w-11 tabular-nums"
+          aria-label="Время терапии"
+        >
           {clock(elapsed())}
         </span>
       </div>
 
-      <div class="fw-player__volume">
-        <button
-          type="button"
-          class="fw-player__key"
-          aria-label={
-            props.session.masterGain > 0 ? 'Выключить звук' : 'Включить звук'
-          }
-          aria-pressed={props.session.masterGain === 0 ? 'true' : 'false'}
+      <div class="fw-player__volume phone:col-span-full phone:w-full phone:justify-self-stretch flex w-[min(100%,20rem)] items-center gap-2.5 [justify-self:end] rounded-[999px]">
+        <Toggle
+          class="fw-player__key phone:size-11 size-10"
+          aria-label="Без звука"
+          pressed={props.session.masterGain === 0}
           disabled={!caps().canEdit}
-          onClick={toggleMute}
+          onPressedChange={setMuted}
         >
-          <Glyph name={props.session.masterGain > 0 ? 'volume' : 'mute'} />
-        </button>
-        <input
-          class="fw-player__gain"
-          type="range"
-          min="0"
-          max="100"
+          <ToggleIcon class="inline-grid place-items-center">
+            <Glyph name={props.session.masterGain > 0 ? 'volume' : 'mute'} />
+          </ToggleIcon>
+        </Toggle>
+        <Slider
+          class="fw-player__gain flex min-w-0 flex-1 items-center gap-2.5"
+          min={0}
+          max={100}
+          step={1}
           value={percent()}
-          style={{ '--value': String(props.session.masterGain) }}
           disabled={!caps().canEdit}
-          aria-label="Громкость приложения"
-          aria-valuetext={`${percent()}%`}
-          onInput={event => {
-            const value = Number(event.currentTarget.value);
+          format={value => `${value}%`}
+          onValueChange={value => {
             if (value % 10 === 0) haptic(4);
             setGain(value / 100);
           }}
-        />
-        <output class="fw-player__percent">{percent()}</output>
+        >
+          <SliderControl
+            style={{ '--gain': props.session.masterGain }}
+            class="fw-player__gain-control relative flex h-10 min-w-0 flex-1 cursor-pointer touch-none items-center"
+          >
+            <SliderTrack class="fw-player__gain-track">
+              <SliderThumb
+                class="fw-player__gain-thumb"
+                aria-label="Громкость приложения"
+              />
+            </SliderTrack>
+          </SliderControl>
+          <SliderValue class="fw-player__percent min-w-8 text-right text-(length:--text-sm) tabular-nums">
+            {() => String(percent())}
+          </SliderValue>
+        </Slider>
       </div>
     </section>
   );

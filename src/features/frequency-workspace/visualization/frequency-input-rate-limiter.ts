@@ -20,40 +20,34 @@ export function createFrequencyInputRateLimiter(
   let pendingFrequencyHz: number | null = null;
   let cancelScheduled: (() => void) | null = null;
 
-  function preview(frequencyHz: number) {
-    const elapsed = options.now() - lastEmission;
-    if (elapsed >= PREVIEW_INTERVAL_MS) {
-      cancelPending();
-      lastEmission = options.now();
-      options.onPreview(frequencyHz);
-      return;
-    }
-
-    pendingFrequencyHz = frequencyHz;
-    if (cancelScheduled !== null) {
-      return;
-    }
-
-    cancelScheduled = options.schedule(
-      () => {
-        cancelScheduled = null;
-        if (pendingFrequencyHz === null) {
-          return;
-        }
-
-        const nextFrequencyHz = pendingFrequencyHz;
-        pendingFrequencyHz = null;
-        lastEmission = options.now();
-        options.onPreview(nextFrequencyHz);
-      },
-      Math.max(0, PREVIEW_INTERVAL_MS - elapsed),
-    );
-  }
-
   function cancelPending() {
     cancelScheduled?.();
     cancelScheduled = null;
     pendingFrequencyHz = null;
+  }
+
+  function flush() {
+    const frequencyHz = pendingFrequencyHz;
+    pendingFrequencyHz = null;
+    cancelScheduled = null;
+    if (frequencyHz === null) return;
+    lastEmission = options.now();
+    options.onPreview(frequencyHz);
+  }
+
+  function preview(frequencyHz: number) {
+    const elapsed = options.now() - lastEmission;
+    if (elapsed >= PREVIEW_INTERVAL_MS) {
+      cancelPending();
+      pendingFrequencyHz = frequencyHz;
+      flush();
+    } else {
+      pendingFrequencyHz = frequencyHz;
+      cancelScheduled ??= options.schedule(
+        flush,
+        Math.max(0, PREVIEW_INTERVAL_MS - elapsed),
+      );
+    }
   }
 
   return {

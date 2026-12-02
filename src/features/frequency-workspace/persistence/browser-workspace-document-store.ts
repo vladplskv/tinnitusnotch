@@ -3,25 +3,15 @@ import {
   readWorkspaceRevision,
 } from './workspace-document-revision';
 import {
-  WORKSPACE_STORAGE_KEY,
-  type WorkspaceDocumentCommitRequest,
-  type WorkspaceDocumentCommitResult,
-  type WorkspaceDocumentExternalChange,
-  type WorkspaceDocumentLoadResult,
-  type WorkspaceDocumentRemoveResult,
+  WORKSPACE_STORAGE_KEY as storageKey,
   type WorkspaceDocumentStore,
 } from './workspace-document-store';
 
-interface StorageEventTarget {
-  addEventListener(
-    type: 'storage',
-    listener: (event: StorageEvent) => void,
-  ): void;
-  removeEventListener(
-    type: 'storage',
-    listener: (event: StorageEvent) => void,
-  ): void;
-}
+type StorageEventHandler = (event: StorageEvent) => void;
+type StorageEventTarget = Record<
+  'addEventListener' | 'removeEventListener',
+  (type: 'storage', listener: StorageEventHandler) => void
+>;
 
 export interface BrowserWorkspaceDocumentStoreOptions {
   readonly getStorage?: () => Storage;
@@ -32,80 +22,65 @@ export function createBrowserWorkspaceDocumentStore(
   options: BrowserWorkspaceDocumentStoreOptions = {},
 ): WorkspaceDocumentStore {
   const getStorage = options.getStorage ?? (() => window.localStorage);
-  const eventTarget: StorageEventTarget = options.eventTarget ?? {
-    addEventListener: (type, listener) =>
-      window.addEventListener(type, listener),
-    removeEventListener: (type, listener) =>
-      window.removeEventListener(type, listener),
+  const read = () => {
+    const storage = getStorage();
+    return { storage, rawValue: storage.getItem(storageKey) };
   };
 
+  function access<const T>(operation: () => T) {
+    try {
+      return operation();
+    } catch (cause) {
+      return { kind: 'unavailable', cause } as const;
+    }
+  }
+
+  function writeAtRevision<const T>(
+    expected: number | null | undefined,
+    write: (storage: Storage) => T,
+    validate?: () => void,
+  ) {
+    const current = access(read);
+    if ('cause' in current) return current;
+    if (readWorkspaceRevision(current.rawValue) !== expected)
+      return { kind: 'conflict', currentRawValue: current.rawValue } as const;
+    validate?.();
+    return access(() => write(current.storage));
+  }
+
   return {
-    load(): WorkspaceDocumentLoadResult {
-      try {
-        const rawValue = getStorage().getItem(WORKSPACE_STORAGE_KEY);
+    load: () =>
+      access(() => {
+        const { rawValue } = read();
         return rawValue === null
           ? { kind: 'missing' }
           : { kind: 'stored', rawValue };
-      } catch (cause) {
-        return { kind: 'unavailable', cause };
-      }
-    },
-
-    commit(
-      request: WorkspaceDocumentCommitRequest,
-    ): WorkspaceDocumentCommitResult {
-      let storage: Storage;
-      let currentRawValue: string | null;
-      try {
-        storage = getStorage();
-        currentRawValue = storage.getItem(WORKSPACE_STORAGE_KEY);
-      } catch (cause) {
-        return { kind: 'unavailable', cause };
-      }
-      if (readWorkspaceRevision(currentRawValue) !== request.expectedRevision) {
-        return { kind: 'conflict', currentRawValue };
-      }
-      assertWorkspaceCommitRequest(request);
-      try {
-        storage.setItem(WORKSPACE_STORAGE_KEY, request.rawValue);
-        return { kind: 'committed', revision: request.revision };
-      } catch (cause) {
-        return { kind: 'unavailable', cause };
-      }
-    },
-
-    remove(expectedRevision: number | null): WorkspaceDocumentRemoveResult {
-      try {
-        const storage = getStorage();
-        const currentRawValue = storage.getItem(WORKSPACE_STORAGE_KEY);
-        if (readWorkspaceRevision(currentRawValue) !== expectedRevision) {
-          return { kind: 'conflict', currentRawValue };
-        }
-        storage.removeItem(WORKSPACE_STORAGE_KEY);
+      }),
+    commit: request =>
+      writeAtRevision(
+        request.expectedRevision,
+        storage => {
+          storage.setItem(storageKey, request.rawValue);
+          return { kind: 'committed', revision: request.revision };
+        },
+        () => assertWorkspaceCommitRequest(request),
+      ),
+    remove: revision =>
+      writeAtRevision(revision, storage => {
+        storage.removeItem(storageKey);
         return { kind: 'removed' };
-      } catch (cause) {
-        return { kind: 'unavailable', cause };
-      }
-    },
+      }),
 
-    subscribe(
-      listener: (change: WorkspaceDocumentExternalChange) => void,
-    ): () => void {
-      const handleStorage = (event: StorageEvent) => {
-        try {
-          if (
-            event.key === WORKSPACE_STORAGE_KEY &&
-            event.storageArea === getStorage()
-          ) {
+    subscribe(listener) {
+      const target: StorageEventTarget = options.eventTarget ?? window;
+      const handleStorage: StorageEventHandler = event => {
+        access(() => {
+          if (event.key === storageKey && event.storageArea === getStorage())
             listener({ rawValue: event.newValue });
-          }
-        } catch {
-          // Access failures surface through load/commit. A storage event cannot
-          // provide a stable conflict value while its storage area is blocked.
-        }
+        });
       };
-      eventTarget.addEventListener('storage', handleStorage);
-      return () => eventTarget.removeEventListener('storage', handleStorage);
+      target.addEventListener('storage', handleStorage);
+      return () => target.removeEventListener('storage', handleStorage);
     },
   };
 }

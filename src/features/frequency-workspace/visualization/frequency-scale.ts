@@ -23,16 +23,14 @@ export function frequencyPosition(frequencyHz: number, width: number): number {
   );
 }
 
-export function frequencyAtPosition(x: number, width: number): number {
-  if (width <= 0) {
-    return MIN_PLOTTED_FREQUENCY_HZ;
-  }
-
-  const ratio = Math.min(1, Math.max(0, x / width));
-  if (ratio === 1) {
-    return MAX_PLOTTED_FREQUENCY_HZ;
-  }
+export function frequencyAtRatio(ratio: number): number {
   return MIN_PLOTTED_FREQUENCY_HZ * Math.exp(ratio * LOG_RANGE);
+}
+
+export function frequencyAtPosition(x: number, width: number): number {
+  if (width <= 0) return MIN_PLOTTED_FREQUENCY_HZ;
+  const ratio = Math.min(1, Math.max(0, x / width));
+  return ratio === 1 ? MAX_PLOTTED_FREQUENCY_HZ : frequencyAtRatio(ratio);
 }
 
 export function frequencyMarker(

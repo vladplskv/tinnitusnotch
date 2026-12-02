@@ -1,10 +1,7 @@
 import type { TherapyPlaybackSnapshot, TherapySession } from '../index';
 import { clampCRTinnitusFrequency } from '../model/cr-neuromodulation';
 import { getActiveBandStatus } from '../playback/dsp/active-band';
-import {
-  MAX_PLOTTED_FREQUENCY_HZ,
-  MIN_PLOTTED_FREQUENCY_HZ,
-} from './frequency-scale';
+import { frequencyAtRatio } from './frequency-scale';
 
 export type OverlayLine = 'solid' | 'dashed';
 export type OverlayPattern = 'plain' | 'hatched';
@@ -63,6 +60,26 @@ export function whiteNoiseNotchDecibels(
   );
 }
 
+/** The plotted CR notch stays at the nearest playable frequency, like its audio filter. */
+export function sessionNotch(session: TherapySession, frequencyHz: number) {
+  if (session.selectedFilterId === 'cr-neuromodulation') {
+    const { notchedNoise, notchQ } =
+      session.filterSettings['cr-neuromodulation'];
+    return {
+      enabled: notchedNoise,
+      centerHz: notchedNoise
+        ? clampCRTinnitusFrequency(frequencyHz)
+        : frequencyHz,
+      q: notchQ,
+    };
+  }
+  return {
+    enabled: session.selectedFilterId === 'white-noise',
+    centerHz: frequencyHz,
+    q: session.filterSettings['white-noise'].q,
+  };
+}
+
 export function buildVisualizationDescription(
   session: TherapySession,
   playback: TherapyPlaybackSnapshot,
@@ -70,104 +87,60 @@ export function buildVisualizationDescription(
 ): VisualizationDescription {
   const line =
     playback.source.kind === 'matching-stimulus' ? 'dashed' : 'solid';
-  const markers: readonly FrequencyOverlayMarker[] = [
-    {
-      frequencyHz: displayedFrequencyHz,
-      label: 'Tinnitus Frequency',
-    },
+  const markers = [
+    { frequencyHz: displayedFrequencyHz, label: 'Tinnitus Frequency' },
   ];
-
-  if (session.selectedFilterId === 'white-noise') {
-    return describeNotch(
-      markers,
-      displayedFrequencyHz,
-      session.filterSettings['white-noise'].q,
+  const bands: FrequencyOverlayBand[] = [];
+  const responseCurves: FrequencyResponseCurve[] = [];
+  const { enabled, centerHz, q } = sessionNotch(session, displayedFrequencyHz);
+  if (enabled) {
+    bands.push({
+      ...notchEdges(centerHz, q),
+      label: 'Calculated notch ≥ 3 dB',
       line,
-    );
-  }
-
-  if (session.selectedFilterId === 'cr-neuromodulation') {
-    const cr = session.filterSettings['cr-neuromodulation'];
-    return cr.notchedNoise
-      ? describeNotch(
-          markers,
-          clampCRTinnitusFrequency(displayedFrequencyHz),
-          cr.notchQ,
-          line,
-        )
-      : { markers, bands: [], responseCurves: [] };
-  }
-
-  const activeBand = getActiveBandStatus(session);
-  if (!activeBand.confirmed || activeBand.bandHz === null) {
-    return { markers, bands: [], responseCurves: [] };
-  }
-
-  return {
-    markers,
-    bands: [
-      {
-        fromHz: activeBand.bandHz[0],
-        toHz: activeBand.bandHz[1],
+      pattern: 'hatched',
+    });
+    responseCurves.push({
+      label: 'Calculated White Noise response',
+      line,
+      points: buildWhiteNoiseResponse(centerHz, q),
+    });
+  } else if (session.selectedFilterId === 'decorrelating-am') {
+    const { confirmed, bandHz } = getActiveBandStatus(session);
+    if (confirmed && bandHz) {
+      const [fromHz, toHz] = bandHz;
+      bands.push({
+        fromHz,
+        toHz,
         label: 'Confirmed Active Band',
         line,
         pattern: 'plain',
-      },
-    ],
-    responseCurves: [],
-  };
+      });
+    }
+  }
+  return { markers, bands, responseCurves };
 }
 
-function describeNotch(
-  markers: readonly FrequencyOverlayMarker[],
-  centerFrequencyHz: number,
-  q: number,
-  line: OverlayLine,
-): VisualizationDescription {
-  const boundaryTerm = Math.sqrt(1 / (q * q) + 4);
-  const lowerRatio = (boundaryTerm - 1 / q) / 2;
-  const upperRatio = (boundaryTerm + 1 / q) / 2;
-
+export function notchEdges(centerHz: number, q: number) {
+  const term = Math.sqrt(1 / (q * q) + 4);
   return {
-    markers,
-    bands: [
-      {
-        fromHz: centerFrequencyHz * lowerRatio,
-        toHz: centerFrequencyHz * upperRatio,
-        label: 'Calculated notch ≥ 3 dB',
-        line,
-        pattern: 'hatched',
-      },
-    ],
-    responseCurves: [
-      {
-        label: 'Calculated White Noise response',
-        line,
-        points: buildWhiteNoiseResponse(centerFrequencyHz, q),
-      },
-    ],
+    fromHz: centerHz * ((term - 1 / q) / 2),
+    toHz: centerHz * ((term + 1 / q) / 2),
   };
 }
+
+const responseFrequencies = Array.from({ length: 65 }, (_, index) =>
+  frequencyAtRatio(index / 64),
+);
 
 function buildWhiteNoiseResponse(
   centerFrequencyHz: number,
   q: number,
 ): readonly FrequencyResponsePoint[] {
-  const points: FrequencyResponsePoint[] = [];
-  const sampleCount = 64;
-  const logRange = Math.log(
-    MAX_PLOTTED_FREQUENCY_HZ / MIN_PLOTTED_FREQUENCY_HZ,
-  );
-
-  for (let index = 0; index <= sampleCount; index += 1) {
-    const frequencyHz =
-      MIN_PLOTTED_FREQUENCY_HZ * Math.exp((index / sampleCount) * logRange);
-    points.push({
-      frequencyHz,
-      decibels: whiteNoiseNotchDecibels(frequencyHz, centerFrequencyHz, q),
-    });
-  }
-
+  const points = responseFrequencies.map(frequencyHz => ({
+    frequencyHz,
+    decibels: whiteNoiseNotchDecibels(frequencyHz, centerFrequencyHz, q),
+  }));
   points.push({ frequencyHz: centerFrequencyHz, decibels: -100 });
   points.sort((left, right) => left.frequencyHz - right.frequencyHz);
   return points;
