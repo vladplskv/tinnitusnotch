@@ -1,8 +1,10 @@
+import { segmentRenderer } from './segment-renderer';
+import { raisedCosineEnvelope } from './raised-cosine';
+import { createSeededRandom } from './seeded-random';
 import {
   CR_MAX_TINNITUS_FREQUENCY_HZ,
   clampCRTinnitusFrequency,
   getCRToneFrequenciesHz,
-  type CRToneFrequenciesHz,
 } from '../../model/cr-neuromodulation';
 
 /** Four tones per cycle at 1.5 cycles per second (Tass et al. 2012). */
@@ -34,87 +36,53 @@ export interface CRNeuromodulationRenderer {
   setTinnitusFrequency(frequencyHz: number): void;
 }
 
-function createSeededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-
-  return () => {
-    state = (state + 0x6d2b_79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
-
-export function createCRNeuromodulationRenderer(
-  configuration: CRNeuromodulationConfiguration,
-): CRNeuromodulationRenderer {
-  const { sampleRate } = configuration;
+export function createCRNeuromodulationRenderer({
+  sampleRate,
+  seed,
+  tinnitusFrequencyHz,
+}: CRNeuromodulationConfiguration): CRNeuromodulationRenderer {
   const highestToneHz = getCRToneFrequenciesHz(CR_MAX_TINNITUS_FREQUENCY_HZ)[3];
   if (!Number.isFinite(sampleRate) || sampleRate <= highestToneHz * 2) {
     throw new RangeError('Invalid CR Neuromodulation sample rate');
   }
 
-  const random = createSeededRandom(configuration.seed);
-  const slotSamples = Math.round(sampleRate * CR_TONE_SECONDS);
+  const random = createSeededRandom(seed);
+  const framesPerSlot = Math.round(sampleRate * CR_TONE_SECONDS);
   const rampSamples = Math.round(sampleRate * CR_RAMP_SECONDS);
   const order = [0, 1, 2, 3];
-  let tonesHz: CRToneFrequenciesHz = getCRToneFrequenciesHz(
-    clampCRTinnitusFrequency(configuration.tinnitusFrequencyHz),
-  );
+  const tonesFor = (hz: number) =>
+    getCRToneFrequenciesHz(clampCRTinnitusFrequency(hz));
+  let tonesHz = tonesFor(tinnitusFrequencyHz);
   let slot = -1;
-  let sampleInSlot = slotSamples;
-  let phaseStep = 0;
-  let phase = 0;
-
-  function shuffleOrder() {
-    for (let index = order.length - 1; index > 0; index -= 1) {
-      const other = Math.floor(random() * (index + 1));
-      [order[index], order[other]] = [order[other]!, order[index]!];
-    }
-  }
-
-  function startSlot() {
+  const renderer = segmentRenderer(framesPerSlot, () => {
     slot = (slot + 1) % SLOTS_PER_PERIOD;
-    sampleInSlot = 0;
-    phase = 0;
-    if (slot >= ON_SLOTS) {
-      phaseStep = 0;
-      return;
-    }
+    if (slot >= ON_SLOTS) return null;
+
     const position = slot % CR_TONES_PER_CYCLE;
-    if (position === 0) shuffleOrder();
-    phaseStep = (TWO_PI * tonesHz[order[position]!]!) / sampleRate;
-  }
-
-  function envelope(sample: number): number {
-    if (sample < rampSamples) {
-      return 0.5 - 0.5 * Math.cos((Math.PI * sample) / rampSamples);
-    }
-    const remaining = slotSamples - sample;
-    if (remaining < rampSamples) {
-      return 0.5 - 0.5 * Math.cos((Math.PI * remaining) / rampSamples);
-    }
-    return 1;
-  }
-
-  return {
-    process(target) {
-      for (let index = 0; index < target.length; index += 1) {
-        if (sampleInSlot >= slotSamples) startSlot();
-        if (phaseStep === 0) {
-          target[index] = 0;
-        } else {
-          target[index] =
-            CR_TONE_AMPLITUDE * envelope(sampleInSlot) * Math.sin(phase);
-          phase += phaseStep;
-          if (phase >= TWO_PI) phase -= TWO_PI;
-        }
-        sampleInSlot += 1;
+    if (position === 0) {
+      for (let index = order.length - 1; index > 0; index -= 1) {
+        const other = Math.floor(random() * (index + 1));
+        [order[index], order[other]] = [order[other], order[index]];
       }
-    },
+    }
+    const step = (TWO_PI * tonesHz[order[position]]) / sampleRate;
+    let nextPhase = 0;
+    return (target, offset, end, frame) => {
+      let phase = nextPhase;
+      for (; offset < end; offset++, frame++) {
+        const edge = Math.min(frame, framesPerSlot - frame);
+        const envelope = raisedCosineEnvelope(edge, rampSamples);
+        target[offset] = CR_TONE_AMPLITUDE * envelope * Math.sin(phase);
+        phase += step;
+        if (phase >= TWO_PI) phase -= TWO_PI;
+      }
+      nextPhase = phase;
+    };
+  });
+  return {
+    ...renderer,
     setTinnitusFrequency(frequencyHz) {
-      tonesHz = getCRToneFrequenciesHz(clampCRTinnitusFrequency(frequencyHz));
+      tonesHz = tonesFor(frequencyHz);
     },
   };
 }

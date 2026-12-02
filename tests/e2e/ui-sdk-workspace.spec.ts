@@ -101,6 +101,9 @@ test.describe('ui-sdk workspace components', () => {
     const volumeSlider = page.getByRole('slider', {
       name: 'Громкость приложения',
     });
+    await expect(page.locator('.fw-player__gain-control')).toHaveScreenshot(
+      'volume-slider.png',
+    );
     const muteToggle = page.getByRole('button', { name: 'Без звука' });
     await expect(muteToggle).toHaveAttribute('aria-pressed', 'false');
     await muteToggle.focus();

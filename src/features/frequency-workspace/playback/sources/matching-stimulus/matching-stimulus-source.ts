@@ -1,51 +1,34 @@
-import type {
-  PlaybackSourceConfiguration,
-  PlaybackSourceFactory,
-  RunningPlaybackSource,
+import { raisedCosineEnvelope } from '../../dsp/raised-cosine';
+import type { HearingCorrectionId } from '../../../model/types';
+import {
+  sourceFactory,
+  bindSource,
+  type PlaybackSourceConfiguration,
 } from '../contracts';
 import { TINNITUS_MATCH_FREQUENCIES_HZ } from '../../dsp/active-band';
 import { getPaper2025V1HearingGain } from '../../dsp/paper-2025-v1';
-import { createRandomNoiseBuffer } from '../random-noise-buffer';
+import { startFilteredNoise, stopSource } from '../filtered-noise';
 
-const HEARING_CORRECTION_TONE_SECONDS = 0.4;
-const HEARING_CORRECTION_RAMP_SECONDS = 0.02;
-const HEARING_CORRECTION_PREVIEW_GAIN = 0.05;
-
-function assertPreviewConfiguration(
-  configuration: PlaybackSourceConfiguration,
-): asserts configuration is Exclude<
-  PlaybackSourceConfiguration,
-  { readonly kind: 'therapy-filter' }
-> {
-  if (configuration.kind === 'therapy-filter') {
+function preview(config: PlaybackSourceConfiguration) {
+  if (config.kind === 'therapy-filter')
     throw new TypeError('Expected a Frequency Matching preview configuration');
-  }
+  return config;
 }
 
 function createHearingCorrectionBuffer(
   context: AudioContext,
-  correction: Extract<
-    PlaybackSourceConfiguration,
-    { readonly kind: 'hearing-correction-preview' }
-  >['hearingCorrection'],
+  correction: HearingCorrectionId,
 ): AudioBuffer {
-  const toneSamples = Math.round(
-    context.sampleRate * HEARING_CORRECTION_TONE_SECONDS,
-  );
-  const rampSamples = Math.round(
-    context.sampleRate * HEARING_CORRECTION_RAMP_SECONDS,
-  );
+  const { sampleRate } = context;
+  const toneSamples = Math.round(sampleRate * 0.4);
+  const rampSamples = Math.round(sampleRate * 0.02);
   const buffer = context.createBuffer(
     1,
     toneSamples * TINNITUS_MATCH_FREQUENCIES_HZ.length,
-    context.sampleRate,
+    sampleRate,
   );
   const samples = buffer.getChannelData(0);
-  /*
-   * Every profile plays at the same overall level, so the sequences differ
-   * only in their slope and the louder one does not win the comparison.
-   * With no correction every tone sits at the preview gain.
-   */
+  // Equal RMS keeps overall loudness from biasing the profile comparison.
   const gains = TINNITUS_MATCH_FREQUENCIES_HZ.map(frequencyHz =>
     getPaper2025V1HearingGain(correction, frequencyHz),
   );
@@ -56,101 +39,65 @@ function createHearingCorrectionBuffer(
   TINNITUS_MATCH_FREQUENCIES_HZ.forEach((frequencyHz, toneIndex) => {
     const relativeGain = gains[toneIndex] / rmsGain;
     const offset = toneIndex * toneSamples;
-    for (let sampleIndex = 0; sampleIndex < toneSamples; sampleIndex += 1) {
-      const edgeDistance = Math.min(sampleIndex, toneSamples - 1 - sampleIndex);
-      const envelope =
-        edgeDistance < rampSamples
-          ? 0.5 * (1 - Math.cos((Math.PI * edgeDistance) / rampSamples))
-          : 1;
-      samples[offset + sampleIndex] =
-        HEARING_CORRECTION_PREVIEW_GAIN *
+    for (let frame = 0; frame < toneSamples; frame += 1) {
+      const edgeDistance = Math.min(frame, toneSamples - 1 - frame);
+      const envelope = raisedCosineEnvelope(edgeDistance, rampSamples);
+      samples[offset + frame] =
+        0.05 *
         relativeGain *
         envelope *
-        Math.sin(
-          (Math.PI * 2 * frequencyHz * sampleIndex) / context.sampleRate,
-        );
+        Math.sin((Math.PI * 2 * frequencyHz * frame) / sampleRate);
     }
   });
 
   return buffer;
 }
 
-export const matchingStimulusSourceFactory: PlaybackSourceFactory = {
-  capabilities: {
-    liveFrequency: true,
-    liveMasterGain: true,
-    liveFilterSettings: false,
-  },
-  async create(request): Promise<RunningPlaybackSource> {
-    assertPreviewConfiguration(request.configuration);
-    request.signal.throwIfAborted();
-
+export const matchingStimulusSourceFactory = sourceFactory(
+  true,
+  async request => {
+    const { initial, run } = bindSource(request, preview);
     const { context, output } = request;
-    const initialConfiguration = request.configuration;
-    let frequencyNode: AudioParam | null = null;
-    let source: AudioScheduledSourceNode;
-    let filter: BiquadFilterNode | null = null;
-
-    if (initialConfiguration.kind === 'hearing-correction-preview') {
-      const bufferSource = context.createBufferSource();
-      bufferSource.buffer = createHearingCorrectionBuffer(
+    if (initial.kind === 'hearing-correction-preview') {
+      const source = context.createBufferSource();
+      source.buffer = createHearingCorrectionBuffer(
         context,
-        initialConfiguration.hearingCorrection,
+        initial.hearingCorrection,
       );
-      bufferSource.loop = true;
-      bufferSource.connect(output);
-      source = bufferSource;
-    } else if (initialConfiguration.match.type === 'tone') {
-      const oscillator = context.createOscillator();
-      oscillator.type = 'sine';
-      oscillator.frequency.value = initialConfiguration.match.frequencyHz;
-      oscillator.connect(output);
-      frequencyNode = oscillator.frequency;
-      source = oscillator;
-    } else {
-      const bufferSource = context.createBufferSource();
-      filter = context.createBiquadFilter();
-      bufferSource.buffer = createRandomNoiseBuffer(context);
-      bufferSource.loop = true;
-      filter.type = 'bandpass';
-      filter.frequency.value = initialConfiguration.match.frequencyHz;
-      filter.Q.value = 4;
-      bufferSource.connect(filter);
-      filter.connect(output);
-      frequencyNode = filter.frequency;
-      source = bufferSource;
+      source.loop = true;
+      source.connect(output);
+      source.start();
+      return run(
+        () => false,
+        () => stopSource(source),
+      );
     }
 
-    source.start();
-    let disposed = false;
-
-    return {
-      applyLiveConfiguration(configuration) {
-        assertPreviewConfiguration(configuration);
-        if (
-          initialConfiguration.kind === 'hearing-correction-preview' ||
-          configuration.kind === 'hearing-correction-preview'
-        ) {
-          return { kind: 'replace' };
-        }
-        if (configuration.match.type !== initialConfiguration.match.type) {
-          return { kind: 'replace' };
-        }
-
-        frequencyNode?.setTargetAtTime(
-          configuration.match.frequencyHz,
-          context.currentTime,
-          0.01,
-        );
-        return { kind: 'applied' };
-      },
-      async dispose() {
-        if (disposed) return;
-        disposed = true;
-        source.stop();
-        source.disconnect();
-        filter?.disconnect();
-      },
-    };
+    const { type, frequencyHz } = initial.match;
+    function startTone() {
+      const oscillator = context.createOscillator();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = frequencyHz;
+      oscillator.connect(output);
+      oscillator.start();
+      return { filter: oscillator, stop: () => stopSource(oscillator) };
+    }
+    const { filter, stop } =
+      type === 'tone'
+        ? startTone()
+        : startFilteredNoise(request, 'bandpass', frequencyHz, 4);
+    return run(next => {
+      if (
+        next.kind !== 'matching-stimulus' ||
+        next.match.type !== initial.match.type
+      )
+        return false;
+      filter.frequency.setTargetAtTime(
+        next.match.frequencyHz,
+        context.currentTime,
+        0.01,
+      );
+      return true;
+    }, stop);
   },
-};
+);

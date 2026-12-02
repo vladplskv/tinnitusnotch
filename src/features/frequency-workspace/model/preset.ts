@@ -1,5 +1,19 @@
-import type { TherapyPreset, TherapySession, TinnitusMatch } from './types';
+import type { Intent } from '../intent';
+import type {
+  TherapyFilterId,
+  PresetFilter,
+  TherapyPreset,
+  TherapySession,
+  TinnitusMatch,
+  WorkspacePresetEntry,
+} from './types';
+import { filterFields } from './session-fields';
 import { getTherapySessionReadiness } from './session';
+
+export type PresetEdit =
+  | Intent<'create-preset', { name: string }>
+  | Intent<'rename-preset', { id: string; name: string }>
+  | Intent<'update-preset', { id: string }>;
 
 export interface CreateTherapyPresetInput {
   readonly id: string;
@@ -14,16 +28,6 @@ function cloneTinnitusMatch(match: TinnitusMatch): TinnitusMatch {
     ...match,
     audibilityByFrequencyHz: { ...match.audibilityByFrequencyHz },
   };
-}
-
-export function normalizeTherapyPresetName(name: string): string {
-  const normalized = name.trim();
-  if (normalized.length < 1 || normalized.length > 60) {
-    throw new RangeError(
-      'Therapy Preset name must contain between 1 and 60 characters',
-    );
-  }
-  return normalized;
 }
 
 export function isTherapyPresetNameTaken(
@@ -41,15 +45,25 @@ export function isTherapyPresetNameTaken(
   );
 }
 
-function assertNameIsAvailable(
+function availableName(
   name: string,
-  existingPresets: readonly TherapyPreset[],
+  existingPresets?: readonly TherapyPreset[],
   excludedId?: string,
 ) {
-  if (isTherapyPresetNameTaken(name, existingPresets, excludedId)) {
-    throw new Error(`A Therapy Preset named "${name}" already exists`);
-  }
+  const normalized = name.trim();
+  if (!normalized || normalized.length > 60)
+    throw new RangeError(
+      'Therapy Preset name must contain between 1 and 60 characters',
+    );
+  if (
+    existingPresets &&
+    isTherapyPresetNameTaken(normalized, existingPresets, excludedId)
+  )
+    throw new Error(`A Therapy Preset named "${normalized}" already exists`);
+  return normalized;
 }
+
+export const normalizeTherapyPresetName = (name: string) => availableName(name);
 
 function assertSessionIsReady(session: TherapySession) {
   const readiness = getTherapySessionReadiness(session);
@@ -60,72 +74,52 @@ function assertSessionIsReady(session: TherapySession) {
   }
 }
 
-function snapshotSession(
+export function snapshotPresetFilter<Id extends TherapyFilterId>({
+  selectedFilterId: filterId,
+  filterSettings,
+}: TherapySession<Id>): PresetFilter<Id> {
+  return { filterId, filterSettings: { ...filterSettings[filterId] } };
+}
+
+export function snapshotTherapyPreset(
   session: TherapySession,
   metadata: Pick<TherapyPreset, 'id' | 'name' | 'createdAt' | 'updatedAt'>,
 ): TherapyPreset {
-  const base = {
+  return {
     ...metadata,
     tinnitusMatch: cloneTinnitusMatch(session.tinnitusMatch),
     masterGain: session.masterGain,
-  };
-
-  if (session.selectedFilterId === 'white-noise') {
-    return {
-      ...base,
-      filterId: 'white-noise',
-      filterSettings: { ...session.filterSettings['white-noise'] },
-    };
-  }
-
-  if (session.selectedFilterId === 'cr-neuromodulation') {
-    return {
-      ...base,
-      filterId: 'cr-neuromodulation',
-      filterSettings: { ...session.filterSettings['cr-neuromodulation'] },
-    };
-  }
-
-  return {
-    ...base,
-    filterId: 'decorrelating-am',
-    filterSettings: { ...session.filterSettings['decorrelating-am'] },
+    ...snapshotPresetFilter(session),
   };
 }
 
-export function createTherapyPreset(
-  input: CreateTherapyPresetInput,
-): TherapyPreset {
-  assertSessionIsReady(input.session);
-  const name = normalizeTherapyPresetName(input.name);
-  assertNameIsAvailable(name, input.existingPresets ?? []);
-
-  return snapshotSession(input.session, {
-    id: input.id,
-    name,
-    createdAt: input.now,
-    updatedAt: input.now,
+export function createTherapyPreset({
+  id,
+  name,
+  now,
+  session,
+  existingPresets,
+}: CreateTherapyPresetInput): TherapyPreset {
+  assertSessionIsReady(session);
+  return snapshotTherapyPreset(session, {
+    id,
+    name: availableName(name, existingPresets),
+    createdAt: now,
+    updatedAt: now,
   });
 }
 
 export function replaceTherapyPresetSnapshot(
-  preset: TherapyPreset,
+  { id, name, createdAt, filterId }: TherapyPreset,
   session: TherapySession,
-  now: number,
+  updatedAt: number,
 ): TherapyPreset {
-  if (preset.filterId !== session.selectedFilterId) {
+  if (filterId !== session.selectedFilterId)
     throw new Error(
       'A preset can only be updated for its existing Therapy Filter',
     );
-  }
   assertSessionIsReady(session);
-
-  return snapshotSession(session, {
-    id: preset.id,
-    name: preset.name,
-    createdAt: preset.createdAt,
-    updatedAt: now,
-  });
+  return snapshotTherapyPreset(session, { id, name, createdAt, updatedAt });
 }
 
 export function renameTherapyPreset(
@@ -134,103 +128,100 @@ export function renameTherapyPreset(
   now: number,
   existingPresets: readonly TherapyPreset[],
 ): TherapyPreset {
-  const normalizedName = normalizeTherapyPresetName(name);
-  assertNameIsAvailable(normalizedName, existingPresets, preset.id);
-  return { ...preset, name: normalizedName, updatedAt: now };
+  return {
+    ...preset,
+    name: availableName(name, existingPresets, preset.id),
+    updatedAt: now,
+  };
 }
 
 export function applyTherapyPreset(
   current: TherapySession,
   preset: TherapyPreset,
 ): TherapySession {
-  if (preset.filterId === 'white-noise') {
-    return {
-      ...current,
-      tinnitusMatch: {
-        ...current.tinnitusMatch,
-        frequencyHz: preset.tinnitusMatch.frequencyHz,
-        type: preset.tinnitusMatch.type,
-      },
-      masterGain: preset.masterGain,
-      selectedFilterId: 'white-noise',
-      filterSettings: {
-        ...current.filterSettings,
-        'white-noise': { ...preset.filterSettings },
-      },
-    };
-  }
-  if (preset.filterId === 'cr-neuromodulation') {
-    return {
-      ...current,
-      tinnitusMatch: {
-        ...current.tinnitusMatch,
-        frequencyHz: preset.tinnitusMatch.frequencyHz,
-        type: preset.tinnitusMatch.type,
-      },
-      masterGain: preset.masterGain,
-      selectedFilterId: 'cr-neuromodulation',
-      filterSettings: {
-        ...current.filterSettings,
-        'cr-neuromodulation': { ...preset.filterSettings },
-      },
-    };
-  }
+  const tinnitusMatch =
+    preset.filterId === 'decorrelating-am'
+      ? cloneTinnitusMatch(preset.tinnitusMatch)
+      : {
+          ...current.tinnitusMatch,
+          frequencyHz: preset.tinnitusMatch.frequencyHz,
+          type: preset.tinnitusMatch.type,
+        };
 
   return {
     ...current,
-    tinnitusMatch: cloneTinnitusMatch(preset.tinnitusMatch),
+    tinnitusMatch,
     masterGain: preset.masterGain,
-    selectedFilterId: 'decorrelating-am',
+    selectedFilterId: preset.filterId,
     filterSettings: {
       ...current.filterSettings,
-      'decorrelating-am': { ...preset.filterSettings },
+      [preset.filterId]: { ...preset.filterSettings },
     },
   };
+}
+
+function fieldsDiffer<T extends object>(
+  current: T,
+  saved: T,
+  keys: Partial<Record<keyof T, unknown>> = saved,
+) {
+  for (const key in keys) {
+    if (Object.hasOwn(keys, key) && current[key] !== saved[key]) return true;
+  }
+  return false;
 }
 
 export function isSessionDirtyForPreset(
   session: TherapySession,
   preset: TherapyPreset,
 ): boolean {
-  if (session.selectedFilterId !== preset.filterId) {
-    return true;
-  }
-  if (
-    session.tinnitusMatch.frequencyHz !== preset.tinnitusMatch.frequencyHz ||
-    session.tinnitusMatch.type !== preset.tinnitusMatch.type ||
-    session.masterGain !== preset.masterGain
-  ) {
-    return true;
-  }
-  if (preset.filterId === 'white-noise') {
-    return session.filterSettings['white-noise'].q !== preset.filterSettings.q;
-  }
-  if (preset.filterId === 'cr-neuromodulation') {
-    const settings = session.filterSettings['cr-neuromodulation'];
-    return (
-      settings.notchedNoise !== preset.filterSettings.notchedNoise ||
-      settings.noiseLevel !== preset.filterSettings.noiseLevel ||
-      settings.notchQ !== preset.filterSettings.notchQ
-    );
-  }
-  const settings = session.filterSettings['decorrelating-am'];
+  const { filterId, tinnitusMatch: saved } = preset;
+  const { tinnitusMatch: match, filterSettings } = session;
   return (
-    settings.hearingCorrection !== preset.filterSettings.hearingCorrection ||
-    settings.confirmedProjectionHz !==
-      preset.filterSettings.confirmedProjectionHz ||
-    Object.keys(preset.tinnitusMatch.audibilityByFrequencyHz).some(
-      frequencyHz =>
-        session.tinnitusMatch.audibilityByFrequencyHz[frequencyHz] !==
-        preset.tinnitusMatch.audibilityByFrequencyHz[frequencyHz],
-    )
+    session.selectedFilterId !== filterId ||
+    match.frequencyHz !== saved.frequencyHz ||
+    match.type !== saved.type ||
+    session.masterGain !== preset.masterGain ||
+    fieldsDiffer(
+      filterSettings[filterId],
+      preset.filterSettings,
+      filterFields[filterId],
+    ) ||
+    (filterId === 'decorrelating-am' &&
+      fieldsDiffer(
+        match.audibilityByFrequencyHz,
+        saved.audibilityByFrequencyHz,
+      ))
   );
 }
 
-export function sortTherapyPresets(
-  presets: readonly TherapyPreset[],
-): TherapyPreset[] {
-  return [...presets].sort(
-    (left, right) =>
-      right.updatedAt - left.updatedAt || left.id.localeCompare(right.id),
+export function presetMetadata(entry: WorkspacePresetEntry) {
+  return entry.kind === 'available' ? entry.preset : entry;
+}
+
+export function availablePresets(entries: readonly WorkspacePresetEntry[]) {
+  return entries.flatMap(entry =>
+    entry.kind === 'available' ? [entry.preset] : [],
   );
+}
+
+export function findAvailablePreset(
+  entries: readonly WorkspacePresetEntry[],
+  id: unknown,
+) {
+  for (const entry of entries) {
+    if (entry.kind === 'available' && entry.preset.id === id)
+      return entry.preset;
+  }
+  return null;
+}
+
+type PresetOrder = Pick<TherapyPreset, 'updatedAt' | 'id'>;
+
+export function comparePresetOrder(left: PresetOrder, right: PresetOrder) {
+  return right.updatedAt - left.updatedAt || left.id.localeCompare(right.id);
+}
+
+export function sortTherapyPresets(presets: readonly TherapyPreset[]) {
+  return [...presets].sort(comparePresetOrder);
 }

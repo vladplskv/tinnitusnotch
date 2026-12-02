@@ -1,13 +1,20 @@
-export type TherapyFilterId =
-  | 'white-noise'
-  | 'decorrelating-am'
-  | 'cr-neuromodulation';
+export const THERAPY_FILTER_LABELS = {
+  'white-noise': 'White Noise',
+  'decorrelating-am': 'De-correlating AM',
+  'cr-neuromodulation': 'CR Neuromodulation',
+} as const;
+
+export type TherapyFilterId = keyof typeof THERAPY_FILTER_LABELS;
+export const THERAPY_FILTER_IDS = Object.keys(
+  THERAPY_FILTER_LABELS,
+) as readonly TherapyFilterId[];
 
 export type TinnitusType = 'tone' | 'noise';
 
 export type Audibility = 'unknown' | 'audible' | 'inaudible';
 
-export type HearingCorrectionId = 'a1' | 'a2' | 'c1' | 'c2';
+export const HEARING_CORRECTIONS = ['a1', 'a2', 'c1', 'c2'] as const;
+export type HearingCorrectionId = (typeof HEARING_CORRECTIONS)[number];
 
 export interface TinnitusMatch {
   readonly frequencyHz: number;
@@ -38,10 +45,10 @@ export interface TherapyFilterSettings {
   readonly 'cr-neuromodulation': CRNeuromodulationSettings;
 }
 
-export interface TherapySession {
+export interface TherapySession<Id extends TherapyFilterId = TherapyFilterId> {
   readonly tinnitusMatch: TinnitusMatch;
   readonly masterGain: number;
-  readonly selectedFilterId: TherapyFilterId;
+  readonly selectedFilterId: Id;
   readonly filterSettings: TherapyFilterSettings;
 }
 
@@ -54,19 +61,23 @@ interface TherapyPresetBase {
   readonly masterGain: number;
 }
 
-export type TherapyPreset =
-  | (TherapyPresetBase & {
-      readonly filterId: 'white-noise';
-      readonly filterSettings: WhiteNoiseSettings;
-    })
-  | (TherapyPresetBase & {
-      readonly filterId: 'decorrelating-am';
-      readonly filterSettings: DecorrelatingAMSettings;
-    })
-  | (TherapyPresetBase & {
-      readonly filterId: 'cr-neuromodulation';
-      readonly filterSettings: CRNeuromodulationSettings;
-    });
+export type PresetFilter<Id extends TherapyFilterId = TherapyFilterId> = {
+  [K in Id]: {
+    readonly filterId: K;
+    readonly filterSettings: TherapyFilterSettings[K];
+  };
+}[Id];
+export type TherapyPreset = TherapyPresetBase & PresetFilter;
+
+export type WorkspacePresetEntry =
+  | { readonly kind: 'available'; readonly preset: TherapyPreset }
+  | {
+      readonly kind: 'unavailable';
+      readonly id: string;
+      readonly name: string;
+      readonly updatedAt: number;
+      readonly reason: 'unknown-filter' | 'newer-version' | 'invalid-data';
+    };
 
 export interface TherapyFilterDescription {
   readonly id: TherapyFilterId;

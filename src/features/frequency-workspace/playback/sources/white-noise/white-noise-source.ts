@@ -1,75 +1,26 @@
-import type {
-  PlaybackSourceConfiguration,
-  PlaybackSourceFactory,
-  RunningPlaybackSource,
-} from '../contracts';
-import { createRandomNoiseBuffer } from '../random-noise-buffer';
+import { sourceFactory, bindFilter } from '../contracts';
+import { startFilteredNoise } from '../filtered-noise';
 
-function assertWhiteNoiseConfiguration(
-  configuration: PlaybackSourceConfiguration,
-): asserts configuration is PlaybackSourceConfiguration & {
-  readonly kind: 'therapy-filter';
-  readonly filterId: 'white-noise';
-} {
-  if (
-    configuration.kind !== 'therapy-filter' ||
-    configuration.filterId !== 'white-noise'
-  ) {
-    throw new TypeError('Expected White Noise configuration');
-  }
-}
+const id = 'white-noise';
 
-export const whiteNoiseSourceFactory: PlaybackSourceFactory = {
-  capabilities: {
-    liveFrequency: true,
-    liveMasterGain: true,
-    liveFilterSettings: false,
-  },
-  async create(request): Promise<RunningPlaybackSource> {
-    assertWhiteNoiseConfiguration(request.configuration);
-    request.signal.throwIfAborted();
-
-    const { context, output } = request;
-    const initialConfiguration = request.configuration;
-    const source = context.createBufferSource();
-    const notch = context.createBiquadFilter();
-    source.buffer = createRandomNoiseBuffer(context);
-    source.loop = true;
-    notch.type = 'notch';
-    notch.frequency.value =
-      initialConfiguration.session.tinnitusMatch.frequencyHz;
-    notch.Q.value =
-      initialConfiguration.session.filterSettings['white-noise'].q;
-    source.connect(notch);
-    notch.connect(output);
-    source.start();
-    let disposed = false;
-
-    return {
-      applyLiveConfiguration(configuration) {
-        assertWhiteNoiseConfiguration(configuration);
-        const previousSettings =
-          initialConfiguration.session.filterSettings['white-noise'];
-        const nextSettings =
-          configuration.session.filterSettings['white-noise'];
-        if (nextSettings.q !== previousSettings.q) {
-          return { kind: 'replace' };
-        }
-
-        notch.frequency.setTargetAtTime(
-          configuration.session.tinnitusMatch.frequencyHz,
-          context.currentTime,
-          0.01,
-        );
-        return { kind: 'applied' };
-      },
-      async dispose() {
-        if (disposed) return;
-        disposed = true;
-        source.stop();
-        source.disconnect();
-        notch.disconnect();
-      },
-    };
-  },
-};
+export const whiteNoiseSourceFactory = sourceFactory(true, async request => {
+  const { initial, run } = bindFilter(request, id);
+  const { context } = request;
+  const { q } = initial.filterSettings[id];
+  const { stop, filter } = startFilteredNoise(
+    request,
+    'notch',
+    initial.tinnitusMatch.frequencyHz,
+    q,
+  );
+  return run(next => {
+    if (next.filterSettings[id].q !== initial.filterSettings[id].q)
+      return false;
+    filter.frequency.setTargetAtTime(
+      next.tinnitusMatch.frequencyHz,
+      context.currentTime,
+      0.01,
+    );
+    return true;
+  }, stop);
+});

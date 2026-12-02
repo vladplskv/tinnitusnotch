@@ -8,16 +8,24 @@
  * the workspace has no intent for a short control-frequency probe. Starting
  * a probe stops any playback first, so the two never sound together.
  */
-import type {
-  FrequencyWorkspace,
-  TherapySession,
-  WorkspaceSnapshot,
-} from '../../index';
-import { getActiveBandStatus } from '../../playback/dsp/active-band';
-import { formatBandHz, formatHz, formatHzShort } from '../format';
+import type { ActiveBandStatus } from '../../playback/dsp/active-band';
+import {
+  formatBandHz,
+  formatHz,
+  formatHzNumber,
+  hearingCheckLabel,
+  formatHzShort,
+} from '../format';
 import { Button } from '@ui-sdk/solid/button';
-import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import { audibilityEntries, groupedDigits, haptic } from './controls';
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+} from 'solid-js';
+import { haptic, type SessionProps, type WorkspaceProps } from './controls';
 
 /* ---------- Probe tone ---------- */
 
@@ -87,22 +95,23 @@ function createProbeTone() {
 
 /* ---------- Check controller ---------- */
 
-interface CheckSource {
-  readonly snapshot: WorkspaceSnapshot;
-  readonly session: TherapySession;
-  readonly dispatch: FrequencyWorkspace['dispatch'];
-}
-
-export type HearingCheck = ReturnType<typeof createHearingCheck>;
+export type HearingWorkspaceProps = WorkspaceProps & {
+  readonly check: ReturnType<typeof createHearingCheck>;
+};
 
 /**
  * State of one hearing check run. Several views (a panel, dots on the
  * graph, a coach step) can share one controller.
  */
-export function createHearingCheck(source: CheckSource) {
+export function createHearingCheck(source: SessionProps) {
   const probe = createProbeTone();
   const [index, setIndex] = createSignal<number | null>(null);
-  const entries = () => audibilityEntries(source.session);
+  const entries = createMemo(() =>
+    Object.entries(source.session.tinnitusMatch.audibilityByFrequencyHz)
+      .map(([hz, value]) => ({ hz: Number(hz), value }))
+      .filter(entry => Number.isFinite(entry.hz))
+      .sort((left, right) => left.hz - right.hz),
+  );
   const marked = () =>
     entries().filter(entry => entry.value !== 'unknown').length;
   const currentHz = () => {
@@ -135,13 +144,19 @@ export function createHearingCheck(source: CheckSource) {
     marked,
     index,
     currentHz,
+    complete: () => marked() === entries().length,
     playing: probe.playing,
     total: () => entries().length,
     /** Start at a given frequency, or at the first unanswered one. */
     start(at?: number) {
       haptic(10);
-      const first = entries().findIndex(entry => entry.value === 'unknown');
-      go(at ?? (first === -1 ? 0 : first));
+      go(
+        at ??
+          Math.max(
+            0,
+            entries().findIndex(entry => entry.value === 'unknown'),
+          ),
+      );
     },
     replay() {
       const at = index();
@@ -156,11 +171,7 @@ export function createHearingCheck(source: CheckSource) {
       const entry = at === null ? undefined : entries()[at];
       if (at === null || !entry) return;
       haptic(value === 'audible' ? 14 : 8);
-      source.dispatch({
-        type: 'set-audibility',
-        frequencyHz: entry.hz,
-        value,
-      });
+      source.dispatch({ type: 'set-audibility', frequencyHz: entry.hz, value });
       go(at + 1 < entries().length ? at + 1 : null);
     },
     finish() {
@@ -174,43 +185,68 @@ export function createHearingCheck(source: CheckSource) {
 const shortHz = (hz: number) =>
   hz < 1_000 ? String(hz) : `${(hz / 1_000).toLocaleString('ru-RU')}к`;
 
-const valueText = (value: string) =>
-  value === 'audible'
-    ? 'слышу'
-    : value === 'inaudible'
-      ? 'не слышу'
-      : 'не проверено';
+export function HearingFrequencies(
+  props: HearingWorkspaceProps & { position?: (hz: number) => string },
+) {
+  return (
+    <For each={props.check.entries()}>
+      {(entry, at) => (
+        <Button
+          class={
+            props.position
+              ? 'fw-dot phone:-ml-1.5 phone:size-3 pointer-events-auto absolute top-0 -ml-[0.6875rem] size-5.5 cursor-pointer rounded-full p-0'
+              : 'fw-hear__cell grid min-h-13 content-between justify-items-center rounded-[0.6rem] px-0 pt-2 pb-1.5'
+          }
+          style={
+            props.position ? { left: props.position(entry.hz) } : undefined
+          }
+          title={props.position ? formatHzShort(entry.hz) : undefined}
+          data-value={entry.value}
+          data-current={props.check.index() === at() ? 'true' : undefined}
+          disabled={!props.snapshot.capabilities.canEdit}
+          aria-label={hearingCheckLabel(entry)}
+          onClick={() => props.check.start(at())}
+        >
+          <Show when={!props.position}>
+            <span class="fw-hear__mark size-2.5" />
+            <span class="text-muted-foreground text-[0.6875rem] tabular-nums">
+              {shortHz(entry.hz)}
+            </span>
+          </Show>
+        </Button>
+      )}
+    </For>
+  );
+}
 
-export function HearingCheckPanel(props: {
-  readonly check: HearingCheck;
-  readonly masterGain: number;
-  readonly disabled?: boolean;
-  /** Narrow strip under a graph instead of a full panel. */
-  readonly layout?: 'panel' | 'strip';
-  /** Hide the 17 cells, for example when the graph already shows dots. */
-  readonly hideCells?: boolean;
-}) {
+export function HearingCheckPanel(
+  props: HearingWorkspaceProps & { layout?: 'panel' | 'strip' },
+) {
   const check = props.check;
   const running = () => check.index() !== null;
 
   return (
     <div
-      class="fw-hear"
+      class={
+        props.layout === 'strip'
+          ? 'fw-hear @container/strip min-w-0'
+          : 'fw-hear @container/panel min-w-0'
+      }
       data-layout={props.layout ?? 'panel'}
       data-running={running() ? 'true' : undefined}
     >
-      <div class="fw-hear__body">
+      <div class="fw-hear__body grid gap-4 @min-[44rem]/panel:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)] @min-[44rem]/panel:[align-items:start] @min-[44rem]/panel:gap-6">
         <Show
           when={running()}
           fallback={
-            <div class="fw-hear__intro">
-              <p class="fw-hear__lede">
+            <div class="fw-hear__intro flex flex-wrap items-center justify-between gap-x-5 gap-y-3 @min-[44rem]/panel:flex-col @min-[44rem]/panel:[align-items:start]">
+              <p class="fw-hear__lede max-w-[40ch]">
                 <Show
                   when={check.marked() > 0}
                   fallback="Прозвучат 17 коротких тонов от 1 до 16 кГц. Про каждый ответьте, слышите ли вы его."
                 >
                   Проверено {check.marked()} из {check.total()}.
-                  <Show when={check.marked() < check.total()}>
+                  <Show when={!check.complete()}>
                     {' '}
                     Можно продолжить с первой непроверенной частоты.
                   </Show>
@@ -219,14 +255,12 @@ export function HearingCheckPanel(props: {
               </p>
               <Button
                 class="fw-key fw-key--ink fw-hear__start"
-                disabled={props.disabled}
-                onClick={() =>
-                  check.start(check.marked() === check.total() ? 0 : undefined)
-                }
+                disabled={!props.snapshot.capabilities.canEdit}
+                onClick={() => check.start()}
               >
                 {check.marked() === 0
                   ? 'Начать проверку'
-                  : check.marked() < check.total()
+                  : !check.complete()
                     ? 'Продолжить проверку'
                     : 'Пройти заново'}
               </Button>
@@ -234,123 +268,83 @@ export function HearingCheckPanel(props: {
           }
         >
           <div
-            class="fw-hear__run"
+            class="fw-hear__run grid grid-cols-1 gap-3 @min-[40rem]/strip:grid-cols-[auto_minmax(14rem,1fr)_auto] @min-[40rem]/strip:items-center @min-[40rem]/strip:gap-x-5 @min-[40rem]/strip:gap-y-2"
             aria-live="polite"
             tabindex="-1"
             ref={element => queueMicrotask(() => element.focus())}
           >
-            <p class="fw-hear__count">
+            <p class="fw-caption fw-hear__count @min-[40rem]/strip:col-start-1">
               Тон {check.index()! + 1} из {check.total()}
             </p>
-            <p class="fw-hear__hz">
+            <p class="fw-hear__hz flex items-baseline gap-2 text-(--amber) @min-[40rem]/strip:row-start-2">
               <span
-                class="fw-led"
+                class="fw-led mr-1 self-center"
                 data-on={check.playing() ? 'true' : undefined}
               />
-              <span>{groupedDigits(check.currentHz() ?? 0)}</span>
-              <small>Гц</small>
+              <span class="fw-digits text-[clamp(2.25rem,8vw,3rem)] leading-none">
+                {formatHzNumber(check.currentHz() ?? 0)}
+              </span>
+              <small class="text-(length:--text-md)">Гц</small>
             </p>
-            <div class="fw-hear__answers">
-              <Button
-                class="fw-key fw-hear__answer"
-                data-answer="audible"
-                onClick={() => check.answer('audible')}
-              >
-                Слышу
-              </Button>
-              <Button
-                class="fw-key fw-hear__answer"
-                data-answer="inaudible"
-                onClick={() => check.answer('inaudible')}
-              >
-                Не слышу
-              </Button>
+            <div class="fw-hear__answers grid grid-cols-2 gap-2.5 @min-[40rem]/strip:col-start-2 @min-[40rem]/strip:[grid-row:1/3]">
+              {(['audible', 'inaudible'] as const).map(answer => (
+                <Button
+                  class="fw-key fw-hear__answer"
+                  data-answer={answer}
+                  onClick={() => check.answer(answer)}
+                >
+                  {answer === 'audible' ? 'Слышу' : 'Не слышу'}
+                </Button>
+              ))}
             </div>
-            <div class="fw-hear__tools">
-              <Button class="fw-key fw-key--sm" onClick={() => check.replay()}>
+            <div class="fw-hear__tools flex flex-wrap items-center gap-2 @min-[40rem]/strip:col-start-3 @min-[40rem]/strip:[grid-row:1/3]">
+              <Button class="fw-key fw-key--sm" onClick={check.replay}>
                 Ещё раз
               </Button>
               <Button
                 class="fw-key fw-key--sm"
                 disabled={check.index() === 0}
-                onClick={() => check.back()}
+                onClick={check.back}
               >
                 Назад
               </Button>
-              <Button class="fw-hear__stop" onClick={() => check.finish()}>
+              <Button class="fw-hear__stop ml-auto" onClick={check.finish}>
                 Закончить
               </Button>
             </div>
           </div>
         </Show>
-        <Show when={props.masterGain < 0.05}>
-          <p class="fw-hear__warn">
+        <Show when={props.session.masterGain < 0.05}>
+          <p class="fw-hear__warn col-span-full text-(length:--text-xs) text-(--danger)">
             Громкость приложения почти на нуле, тоны будет не слышно.
             <Show when={!running()}> Прибавьте её в плеере внизу.</Show>
           </p>
         </Show>
 
-        <Show when={!props.hideCells}>
-          <div
-            class="fw-hear__cells"
-            role="group"
-            aria-label="Слышимость частот"
-          >
-            <For each={check.entries()}>
-              {(entry, at) => (
-                <Button
-                  class="fw-hear__cell"
-                  data-value={entry.value}
-                  data-current={check.index() === at() ? 'true' : undefined}
-                  disabled={props.disabled}
-                  aria-label={`${formatHzShort(entry.hz)}: ${valueText(entry.value)}. Проверить`}
-                  onClick={() => check.start(at())}
-                >
-                  <span class="fw-hear__mark" />
-                  <span class="fw-hear__label">{shortHz(entry.hz)}</span>
-                </Button>
-              )}
-            </For>
-          </div>
-        </Show>
+        <div
+          class="fw-hear__cells grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5"
+          role="group"
+          aria-label="Слышимость частот"
+        >
+          <HearingFrequencies {...props} />
+        </div>
       </div>
     </div>
   );
 }
 
-/* ---------- AM band status ---------- */
-
-/**
- * AM modulates a fixed band chosen by the control frequency nearest to the
- * user's exact frequency. The band needs an explicit confirmation because
- * it is not exactly the user's frequency. The workspace asks for it in a
- * dialog when AM is selected or the frequency changes; this status shows
- * the result and offers the dialog again if it was dismissed.
- */
-export function AmBand(props: {
-  /** Drop the LED and label when a surrounding step header shows them. */
-  readonly bare?: boolean;
-  readonly session: TherapySession;
-  readonly dispatch: FrequencyWorkspace['dispatch'];
-  readonly disabled?: boolean;
-}) {
-  const state = () => getActiveBandStatus(props.session);
-  const ready = () => state().confirmed && !state().blocked;
-
+export function AmBand(props: SessionProps & { band: ActiveBandStatus }) {
+  const state = () => props.band;
   return (
     <div
-      class="fw-band"
-      data-confirmed={ready() ? 'true' : undefined}
+      class="fw-band flex flex-wrap items-start gap-x-3 gap-y-2 [&>.fw-key]:self-center"
+      data-confirmed={
+        state().confirmed && !state().blocked ? 'true' : undefined
+      }
       data-blocked={state().blocked ? 'true' : undefined}
     >
-      <Show when={!props.bare}>
-        <span class="fw-led" data-on={ready() ? 'true' : undefined} />
-      </Show>
-      <div class="fw-band__text">
-        <Show when={!props.bare}>
-          <span class="fw-band__label">Рабочая полоса АМ</span>
-        </Show>
-        <strong>
+      <div class="grid min-w-0 flex-[1_1_12rem] gap-0.5">
+        <strong class="font-medium tabular-nums">
           {!state().confirmed
             ? 'не подтверждена'
             : state().blocked
@@ -391,7 +385,7 @@ export function AmBand(props: {
       <Show when={!state().confirmed}>
         <Button
           class="fw-key fw-key--sm"
-          disabled={props.disabled}
+          disabled={!props.snapshot.capabilities.canEdit}
           onClick={() =>
             props.dispatch({
               type: 'commit-frequency',

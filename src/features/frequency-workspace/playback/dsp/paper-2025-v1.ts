@@ -1,6 +1,9 @@
+import { segmentRenderer } from './segment-renderer';
+import { raisedCosineEnvelope } from './raised-cosine';
+import { createSeededRandom } from './seeded-random';
 import type { HearingCorrectionId } from '../../model/types';
 
-export const PAPER_2025_V1_CONTRACT = 'paper-2025-v1' as const;
+export const PAPER_2025_V1_CONTRACT = 'paper-2025-v1';
 
 export type FrequencyBandHz = readonly [lowHz: number, highHz: number];
 
@@ -24,10 +27,6 @@ const FUNDAMENTAL_MAX_HZ = 256;
 const HARMONIC_MIN_HZ = 1_000;
 const HARMONIC_MAX_HZ = 16_000;
 const TARGET_RMS = 0.01;
-const SMR_MEAN = 4.5;
-const SMR_VARIABILITY = 3;
-const SMR_CHANGE_RATE_HZ = 0.125;
-const TEMPORAL_MODULATION_RATE_HZ = 1;
 
 const MAX_BOOST_DB: Readonly<Record<HearingCorrectionId, number>> = {
   a1: 0,
@@ -37,198 +36,110 @@ const MAX_BOOST_DB: Readonly<Record<HearingCorrectionId, number>> = {
 };
 
 interface Harmonic {
-  readonly frequencyHz: number;
+  readonly omega: number;
   readonly phase: number;
   readonly gain: number;
-  readonly octaveDistance: number;
-  readonly inBand: boolean;
-}
-
-function assertConfiguration(configuration: Paper2025V1Configuration): void {
-  const [lowHz, highHz] = configuration.activeBandHz;
-
-  if (
-    configuration.contractVersion !== PAPER_2025_V1_CONTRACT ||
-    !Number.isFinite(configuration.sampleRate) ||
-    configuration.sampleRate <= HARMONIC_MAX_HZ * 2 ||
-    !Number.isFinite(lowHz) ||
-    !Number.isFinite(highHz) ||
-    lowHz < HARMONIC_MIN_HZ ||
-    highHz > HARMONIC_MAX_HZ ||
-    lowHz >= highHz
-  ) {
-    throw new RangeError('Invalid paper-2025-v1 DSP configuration');
-  }
-}
-
-function createSeededRandom(seed: number): () => number {
-  let state = seed >>> 0;
-
-  return () => {
-    state = (state + 0x6d2b_79f5) >>> 0;
-    let value = state;
-    value = Math.imul(value ^ (value >>> 15), value | 1);
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
-
-function interpolateLog2(
-  frequencyHz: number,
-  lowHz: number,
-  highHz: number,
-): number {
-  return Math.log2(frequencyHz / lowHz) / Math.log2(highHz / lowHz);
+  readonly rippleOffset: number | null;
 }
 
 export function getPaper2025V1HearingGain(
   correction: HearingCorrectionId,
   frequencyHz: number,
 ): number {
-  const maxBoostDb = MAX_BOOST_DB[correction];
-  let correctionDb: number;
-
-  if (frequencyHz <= 2_000 || maxBoostDb === 0) {
-    correctionDb = 0;
-  } else if (frequencyHz < 2_800) {
-    correctionDb =
-      interpolateLog2(frequencyHz, 2_000, 2_800) * (maxBoostDb / 9);
-  } else if (frequencyHz <= 8_000) {
-    correctionDb =
-      (1 / 9 + interpolateLog2(frequencyHz, 2_800, 8_000) * (7 / 9)) *
-      maxBoostDb;
-  } else {
-    correctionDb = maxBoostDb;
-  }
-
-  return 10 ** (correctionDb / 20);
-}
-
-function raisedCosineEnvelope(
-  sampleIndex: number,
-  segmentSampleCount: number,
-  rampSampleCount: number,
-): number {
-  if (sampleIndex < rampSampleCount) {
-    return 0.5 * (1 - Math.cos((Math.PI * sampleIndex) / rampSampleCount));
-  }
-
-  const samplesAfter = segmentSampleCount - 1 - sampleIndex;
-  if (samplesAfter < rampSampleCount) {
-    return 0.5 * (1 - Math.cos((Math.PI * samplesAfter) / rampSampleCount));
-  }
-
-  return 1;
+  const boost = MAX_BOOST_DB[correction];
+  if (frequencyHz <= 2_000 || boost === 0) return 1;
+  const fraction = (low: number, high: number) =>
+    Math.log2(frequencyHz / low) / Math.log2(high / low);
+  let db = boost;
+  if (frequencyHz < 2_800) db = fraction(2_000, 2_800) * (boost / 9);
+  else if (frequencyHz <= 8_000)
+    db = (1 / 9 + fraction(2_800, 8_000) * (7 / 9)) * boost;
+  return 10 ** (db / 20);
 }
 
 export function createPaper2025V1Renderer(
   configuration: Paper2025V1Configuration,
 ): Paper2025V1Renderer {
-  assertConfiguration(configuration);
-
-  const random = createSeededRandom(configuration.seed);
-  const segmentSampleCount = Math.round(
-    configuration.sampleRate * SEGMENT_DURATION_SECONDS,
-  );
-  const rampSampleCount = Math.round(
-    configuration.sampleRate * RAMP_DURATION_SECONDS,
-  );
-  const inverseSampleRate = 1 / configuration.sampleRate;
-  const [bandLowHz, bandHighHz] = configuration.activeBandHz;
+  const {
+    sampleRate,
+    seed,
+    contractVersion,
+    activeBandHz: [bandLowHz, bandHighHz],
+  } = configuration;
+  if (
+    contractVersion !== PAPER_2025_V1_CONTRACT ||
+    !Number.isFinite(sampleRate) ||
+    sampleRate <= HARMONIC_MAX_HZ * 2 ||
+    !Number.isFinite(bandLowHz) ||
+    !Number.isFinite(bandHighHz) ||
+    bandLowHz < HARMONIC_MIN_HZ ||
+    bandHighHz > HARMONIC_MAX_HZ ||
+    bandLowHz >= bandHighHz
+  ) {
+    throw new RangeError('Invalid paper-2025-v1 DSP configuration');
+  }
+  const random = createSeededRandom(seed);
+  const frames = Math.round(sampleRate * SEGMENT_DURATION_SECONDS);
+  const rampFrames = Math.round(sampleRate * RAMP_DURATION_SECONDS);
+  const inverseSampleRate = 1 / sampleRate;
   const bandCenterHz = Math.sqrt(bandLowHz * bandHighHz);
 
-  let segmentSampleIndex = segmentSampleCount;
-  let harmonics: readonly Harmonic[] = [];
-  let modulationPhase = 0;
-  let ripplePhase = 0;
-  let outputScale = 0;
-
-  function startSegment(): void {
+  return segmentRenderer(frames, () => {
+    const harmonics: Harmonic[] = [];
     const fundamentalHz =
       FUNDAMENTAL_MIN_HZ + (FUNDAMENTAL_MAX_HZ - FUNDAMENTAL_MIN_HZ) * random();
     const harmonicMin = Math.ceil(HARMONIC_MIN_HZ / fundamentalHz);
     const harmonicMax = Math.floor(HARMONIC_MAX_HZ / fundamentalHz);
-    const nextHarmonics: Harmonic[] = [];
     let expectedEnergy = 0;
 
-    modulationPhase = random() * TWO_PI;
-    ripplePhase = random() * TWO_PI;
+    const modulationPhase = random() * TWO_PI;
+    const ripplePhase = random() * TWO_PI;
 
-    for (
-      let harmonicNumber = harmonicMin;
-      harmonicNumber <= harmonicMax;
-      harmonicNumber += 1
-    ) {
-      const frequencyHz = harmonicNumber * fundamentalHz;
+    for (let n = harmonicMin; n <= harmonicMax; n += 1) {
+      const frequencyHz = n * fundamentalHz;
       const inBand = frequencyHz >= bandLowHz && frequencyHz <= bandHighHz;
       const gain = getPaper2025V1HearingGain(
         configuration.hearingCorrection,
         frequencyHz,
       );
 
-      nextHarmonics.push({
-        frequencyHz,
+      harmonics.push({
+        omega: TWO_PI * frequencyHz,
         phase: random() * TWO_PI,
         gain,
-        octaveDistance: inBand ? Math.log2(frequencyHz / bandCenterHz) : 0,
-        inBand,
+        rippleOffset: inBand
+          ? TWO_PI * Math.log2(frequencyHz / bandCenterHz)
+          : null,
       });
       expectedEnergy += (inBand ? 0.75 : 0.5) * gain * gain;
     }
 
-    harmonics = nextHarmonics;
-    outputScale =
+    const outputScale =
       expectedEnergy > 0 ? TARGET_RMS / Math.sqrt(expectedEnergy) : 0;
-    segmentSampleIndex = 0;
-  }
-
-  return {
-    process(target) {
-      for (let targetIndex = 0; targetIndex < target.length; targetIndex += 1) {
-        if (segmentSampleIndex >= segmentSampleCount) {
-          startSegment();
-        }
-
-        const timeSeconds = segmentSampleIndex * inverseSampleRate;
+    return (target, offset, end, frame) => {
+      for (; offset < end; offset++, frame++) {
+        const time = frame * inverseSampleRate;
+        // Paper equations 2-5: ripple density varies at 0.125 Hz; temporal modulation is 1 Hz.
         const spectralRate =
-          SMR_MEAN +
-          SMR_VARIABILITY *
-            Math.sin(ripplePhase + TWO_PI * SMR_CHANGE_RATE_HZ * timeSeconds);
-        const temporalTerm = TWO_PI * TEMPORAL_MODULATION_RATE_HZ * timeSeconds;
+          4.5 + 3 * Math.sin(ripplePhase + TWO_PI * 0.125 * time);
+        const temporalTerm = TWO_PI * time;
         let value = 0;
 
-        for (
-          let harmonicIndex = 0;
-          harmonicIndex < harmonics.length;
-          harmonicIndex += 1
-        ) {
-          const harmonic = harmonics[harmonicIndex];
-          const amplitude = harmonic.inBand
-            ? 1 +
-              Math.sin(
-                temporalTerm +
-                  TWO_PI * harmonic.octaveDistance * spectralRate +
-                  modulationPhase,
-              )
-            : 1;
-          value +=
-            harmonic.gain *
-            amplitude *
-            Math.sin(
-              harmonic.phase + TWO_PI * harmonic.frequencyHz * timeSeconds,
-            );
+        for (const { rippleOffset, gain, phase, omega } of harmonics) {
+          const amplitude =
+            rippleOffset === null
+              ? 1
+              : 1 +
+                Math.sin(
+                  temporalTerm + rippleOffset * spectralRate + modulationPhase,
+                );
+          value += gain * amplitude * Math.sin(phase + omega * time);
         }
 
-        target[targetIndex] =
-          value *
-          outputScale *
-          raisedCosineEnvelope(
-            segmentSampleIndex,
-            segmentSampleCount,
-            rampSampleCount,
-          );
-        segmentSampleIndex += 1;
+        const edge = Math.min(frame, frames - 1 - frame);
+        target[offset] =
+          value * outputScale * raisedCosineEnvelope(edge, rampFrames);
       }
-    },
-  };
+    };
+  });
 }

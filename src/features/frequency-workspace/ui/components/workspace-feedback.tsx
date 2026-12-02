@@ -13,7 +13,66 @@ import {
   AlertDialogDescription,
   AlertDialogTitle,
 } from '@ui-sdk/solid/alert-dialog';
-import { For, Show, createMemo } from 'solid-js';
+import { For, Show, type ComponentProps, type ParentProps } from 'solid-js';
+
+function WorkspaceNotice(
+  props: ParentProps<{ id: string; title: string; busy?: boolean }>,
+) {
+  return (
+    <main
+      class="fw grid min-h-dvh place-items-center p-4"
+      aria-busy={props.busy ? 'true' : undefined}
+    >
+      <section
+        class="fw-notice-panel grid w-[min(100%,34rem)] gap-4"
+        aria-labelledby={props.id}
+      >
+        <p class="fw-brand inline-flex items-center gap-2.5 text-(length:--text-sm) font-semibold tracking-[-0.01em] whitespace-nowrap">
+          Tinnitus Notch
+        </p>
+        <Show when={props.busy}>
+          <div
+            class="fw-notice-panel__pulse mt-6 h-[3px] rounded-[2px]"
+            aria-hidden="true"
+          />
+        </Show>
+        <h1
+          class="mt-3 text-(length:--text-xl) leading-[1.15] font-medium tracking-[-0.025em]"
+          id={props.id}
+        >
+          {props.title}
+        </h1>
+        {props.children}
+      </section>
+    </main>
+  );
+}
+
+export function WorkspaceBooting(props: { id?: string }) {
+  return (
+    <WorkspaceNotice
+      busy
+      id={props.id ?? 'workspace-booting-heading'}
+      title="Загружаем настройки"
+    >
+      <p>Звук не включится сам: вы запустите его, когда будете готовы.</p>
+    </WorkspaceNotice>
+  );
+}
+
+const recoveryActions = [
+  { type: 'retry-persistence', label: 'Попробовать снова', variant: 'default' },
+  {
+    type: 'download-recovery-data',
+    label: 'Скачать копию данных',
+    variant: 'outline',
+  },
+  {
+    type: 'request-reset-local-data',
+    label: 'Начать заново',
+    variant: 'ghost',
+  },
+] as const;
 
 interface RecoveryPanelProps {
   readonly persistence: WorkspacePersistenceSnapshot;
@@ -22,44 +81,32 @@ interface RecoveryPanelProps {
 
 export function RecoveryPanel(props: RecoveryPanelProps) {
   return (
-    <main class="fw fw-centered">
-      <section class="fw-notice-panel" aria-labelledby="recovery-heading">
-        <p class="fw-brand">Tinnitus Notch</p>
-        <h1 id="recovery-heading">
-          Не удалось прочитать сохранённые настройки
-        </h1>
-        <p>
-          Звук не запущен, данные не изменены. Скачайте копию данных, если они
-          вам нужны, затем попробуйте снова или начните с чистого листа.
-        </p>
-        <div class="fw-button-row">
+    <WorkspaceNotice
+      id="recovery-heading"
+      title="Не удалось прочитать сохранённые настройки"
+    >
+      <p>
+        Звук не запущен, данные не изменены. Скачайте копию данных, если они вам
+        нужны, затем попробуйте снова или начните с чистого листа.
+      </p>
+      <div class="fw-button-row flex flex-wrap gap-2">
+        {recoveryActions.map(({ type, label, variant }) => (
           <Button
             type="button"
-            onClick={() => props.dispatch({ type: 'retry-persistence' })}
+            variant={variant}
+            class={
+              type === 'request-reset-local-data' ? 'fw-danger-text' : undefined
+            }
+            onClick={() => props.dispatch({ type })}
           >
-            Попробовать снова
+            {label}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => props.dispatch({ type: 'download-recovery-data' })}
-          >
-            Скачать копию данных
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            class="fw-danger-text"
-            onClick={() => props.dispatch({ type: 'request-reset-local-data' })}
-          >
-            Начать заново
-          </Button>
-        </div>
-        <Show when={props.persistence.errorCode}>
-          {code => <p class="fw-help">Код ошибки: {code()}</p>}
-        </Show>
-      </section>
-    </main>
+        ))}
+      </div>
+      <Show when={props.persistence.errorCode}>
+        {code => <p class="fw-help">Код ошибки: {code()}</p>}
+      </Show>
+    </WorkspaceNotice>
   );
 }
 
@@ -77,54 +124,22 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
     deletedPreset =
       confirmation.kind === 'delete-preset' && returnValue === 'confirm';
 
-    if (confirmation.kind === 'am-projection' && returnValue === 'confirm') {
-      props.dispatch({
-        type: 'confirm-am-projection',
-        confirmationId: confirmation.id,
-        originRevision: confirmation.originRevision,
-      });
+    const revision = {
+      confirmationId: confirmation.id,
+      originRevision: confirmation.originRevision,
+    };
+    if (returnValue === 'confirm' && confirmation.kind !== 'storage-conflict') {
+      props.dispatch({ type: `confirm-${confirmation.kind}`, ...revision });
       return;
     }
-
     if (
       confirmation.kind === 'storage-conflict' &&
       (returnValue === 'load-external' || returnValue === 'overwrite-local')
     ) {
       props.dispatch({
         type: 'resolve-storage-conflict',
-        confirmationId: confirmation.id,
-        originRevision: confirmation.originRevision,
+        ...revision,
         resolution: returnValue,
-      });
-      return;
-    }
-
-    if (confirmation.kind === 'reset-local-data' && returnValue === 'confirm') {
-      props.dispatch({
-        type: 'confirm-reset-local-data',
-        confirmationId: confirmation.id,
-        originRevision: confirmation.originRevision,
-      });
-      return;
-    }
-
-    if (confirmation.kind === 'delete-preset' && returnValue === 'confirm') {
-      props.dispatch({
-        type: 'confirm-delete-preset',
-        confirmationId: confirmation.id,
-        originRevision: confirmation.originRevision,
-      });
-      return;
-    }
-
-    if (
-      confirmation.kind === 'discard-preset-edits' &&
-      returnValue === 'confirm'
-    ) {
-      props.dispatch({
-        type: 'confirm-discard-preset-edits',
-        confirmationId: confirmation.id,
-        originRevision: confirmation.originRevision,
       });
       return;
     }
@@ -135,214 +150,174 @@ export function ConfirmationPanel(props: ConfirmationPanelProps) {
     });
   };
 
-  const isDestructive = (confirmation: PendingWorkspaceConfirmation) =>
-    confirmation.kind === 'storage-conflict' ||
-    confirmation.kind === 'reset-local-data' ||
-    confirmation.kind === 'delete-preset' ||
-    confirmation.kind === 'discard-preset-edits';
-
-  const confirmationIds = createMemo(() =>
-    props.confirmation ? [props.confirmation.id] : [],
-  );
-
   return (
-    <For each={confirmationIds()}>
-      {() => (
-        <Show when={props.confirmation}>
-          {confirmation => (
-            <AlertDialog
-              open
-              onOpenChange={(open, details) => {
-                if (!open) handleClose(details.returnValue);
-              }}
-            >
-              <AlertDialogBackdrop class="fw-dialog-backdrop" />
-              <AlertDialogContent
-                class="fw-dialog"
-                initialFocus={
-                  isDestructive(confirmation())
-                    ? '[data-dialog-cancel]'
-                    : 'auto'
-                }
-                finalFocus={() => {
-                  if (!deletedPreset) return undefined;
-                  deletedPreset = false;
-                  return (
-                    document.querySelector<HTMLElement>(
-                      '[role="dialog"] #sheet-preset-name, [role="dialog"] button',
-                    ) ?? undefined
-                  );
-                }}
-              >
-                <div class="fw-dialog__body">
-                  <Show
-                    when={
-                      confirmation().kind === 'am-projection'
-                        ? (confirmation() as Extract<
-                            PendingWorkspaceConfirmation,
-                            { kind: 'am-projection' }
-                          >)
-                        : null
-                    }
-                  >
-                    {amConfirmation => (
-                      <>
-                        <AlertDialogTitle>
-                          Подтвердите рабочую полосу
-                        </AlertDialogTitle>
-                        <AlertDialogDescription>
-                          Ваша частота{' '}
-                          <strong>
-                            {formatHz(amConfirmation().exactFrequencyHz)}
-                          </strong>{' '}
-                          остаётся без изменений. АМ-терапия будет работать с
-                          октавой вокруг ближайшей поддерживаемой частоты{' '}
-                          <strong>
-                            {formatHzShort(
-                              amConfirmation().projectedFrequencyHz,
-                            )}
-                          </strong>
-                          . Если терапия уже идёт, полоса сменится плавно.
-                        </AlertDialogDescription>
-                        <div class="fw-button-row">
-                          <AlertDialogClose
-                            value="confirm"
-                            render={closeProps => (
-                              <Button {...closeProps}>Подтвердить</Button>
-                            )}
-                          />
-                          <CancelButton />
-                        </div>
-                      </>
-                    )}
-                  </Show>
-
-                  <Show when={confirmation().kind === 'storage-conflict'}>
-                    <AlertDialogTitle>
-                      Настройки изменились в другой вкладке
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Выберите, какую версию оставить. Пока вы не выберете, звук
-                      не запустится.
-                    </AlertDialogDescription>
-                    <div class="fw-button-row">
-                      <AlertDialogClose
-                        value="load-external"
-                        data-agent-confirm="Отбрасывает несохранённые изменения в этой вкладке и загружает версию из другой"
-                        render={closeProps => (
-                          <Button {...closeProps}>
-                            Взять из другой вкладки
-                          </Button>
-                        )}
-                      />
-                      <AlertDialogClose
-                        value="overwrite-local"
-                        data-agent-confirm="Перезаписывает настройки, сохранённые в другой вкладке"
-                        render={closeProps => (
-                          <Button {...closeProps} variant="outline">
-                            Оставить эти
-                          </Button>
-                        )}
-                      />
-                      <CancelButton />
-                    </div>
-                  </Show>
-
-                  <Show when={confirmation().kind === 'reset-local-data'}>
-                    <AlertDialogTitle>
-                      Удалить все сохранённые настройки?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Сессия и все пресеты в этом браузере будут удалены без
-                      возможности восстановить. Если данные нужны, сначала
-                      скачайте копию.
-                    </AlertDialogDescription>
-                    <div class="fw-button-row">
-                      <AlertDialogClose
-                        value="confirm"
-                        data-agent-confirm="Удаляет сессию и все сохранённые пресеты в этом браузере"
-                        render={closeProps => (
-                          <Button {...closeProps} variant="destructive">
-                            Удалить всё
-                          </Button>
-                        )}
-                      />
-                      <CancelButton />
-                    </div>
-                  </Show>
-
-                  <Show
-                    when={
-                      confirmation().kind === 'delete-preset'
-                        ? (confirmation() as Extract<
-                            PendingWorkspaceConfirmation,
-                            { kind: 'delete-preset' }
-                          >)
-                        : null
-                    }
-                  >
-                    {deleteConfirmation => (
-                      <>
-                        <AlertDialogTitle>Удалить пресет?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                          Пресет «{deleteConfirmation().presetName}» будет
-                          удалён. Вернуть его не получится.
-                        </AlertDialogDescription>
-                        <div class="fw-button-row">
-                          <AlertDialogClose
-                            value="confirm"
-                            data-agent-confirm="Удаляет выбранный пресет без возможности восстановления"
-                            render={closeProps => (
-                              <Button {...closeProps} variant="destructive">
-                                Удалить пресет
-                              </Button>
-                            )}
-                          />
-                          <CancelButton />
-                        </div>
-                      </>
-                    )}
-                  </Show>
-
-                  <Show when={confirmation().kind === 'discard-preset-edits'}>
-                    <AlertDialogTitle>
-                      Отбросить несохранённые изменения?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      Вы меняли настройки открытого пресета и не сохранили их.
-                      Если продолжить, эти изменения пропадут.
-                    </AlertDialogDescription>
-                    <div class="fw-button-row">
-                      <AlertDialogClose
-                        value="confirm"
-                        data-agent-confirm="Отбрасывает несохранённые изменения открытого пресета"
-                        render={closeProps => (
-                          <Button {...closeProps}>Отбросить</Button>
-                        )}
-                      />
-                      <CancelButton />
-                    </div>
-                  </Show>
-                </div>
-              </AlertDialogContent>
-            </AlertDialog>
-          )}
-        </Show>
+    <For
+      each={props.confirmation ? [props.confirmation] : []}
+      keyed={item => item.id}
+    >
+      {confirmation => (
+        <AlertDialog
+          open
+          onOpenChange={(open, details) => {
+            if (!open) handleClose(details.returnValue);
+          }}
+        >
+          <AlertDialogBackdrop class="fw-dialog-backdrop fixed inset-0 z-50 m-0 size-auto p-0" />
+          <AlertDialogContent
+            class="fw-dialog fixed inset-0 z-50 m-auto h-fit overflow-y-auto overscroll-contain p-0"
+            initialFocus={
+              confirmation().kind !== 'am-projection'
+                ? '[data-dialog-cancel]'
+                : 'auto'
+            }
+            finalFocus={() => {
+              if (!deletedPreset) return undefined;
+              deletedPreset = false;
+              return (
+                document.querySelector<HTMLElement>(
+                  '[role="dialog"] #sheet-preset-name, [role="dialog"] button',
+                ) ?? undefined
+              );
+            }}
+          >
+            <div class="fw-dialog__body grid gap-4 p-6">
+              <ConfirmationBody confirmation={confirmation()} />
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
     </For>
   );
 }
 
-function CancelButton() {
+interface ConfirmationAction {
+  title: string;
+  action: string;
+  description?: string;
+  value?: string;
+  warning?: string;
+  destructive?: boolean;
+}
+
+const dialogCopy: Record<
+  PendingWorkspaceConfirmation['kind'],
+  ConfirmationAction
+> = {
+  'am-projection': {
+    title: 'Подтвердите рабочую полосу',
+    action: 'Подтвердить',
+  },
+  'storage-conflict': {
+    value: 'load-external',
+    title: 'Настройки изменились в другой вкладке',
+    description:
+      'Выберите, какую версию оставить. Пока вы не выберете, звук не запустится.',
+    action: 'Взять из другой вкладки',
+    warning:
+      'Отбрасывает несохранённые изменения в этой вкладке и загружает версию из другой',
+  },
+  'reset-local-data': {
+    destructive: true,
+    title: 'Удалить все сохранённые настройки?',
+    description:
+      'Сессия и все пресеты в этом браузере будут удалены без возможности восстановить. Если данные нужны, сначала скачайте копию.',
+    action: 'Удалить всё',
+    warning: 'Удаляет сессию и все сохранённые пресеты в этом браузере',
+  },
+  'delete-preset': {
+    destructive: true,
+    title: 'Удалить пресет?',
+    action: 'Удалить пресет',
+    warning: 'Удаляет выбранный пресет без возможности восстановления',
+  },
+  'discard-preset-edits': {
+    title: 'Отбросить несохранённые изменения?',
+    description:
+      'Вы меняли настройки открытого пресета и не сохранили их. Если продолжить, эти изменения пропадут.',
+    action: 'Отбросить',
+    warning: 'Отбрасывает несохранённые изменения открытого пресета',
+  },
+};
+
+function DialogAction(
+  props: ParentProps<{
+    value: string;
+    warning?: string;
+    variant?: ComponentProps<typeof Button>['variant'];
+  }>,
+) {
   return (
     <AlertDialogClose
-      value="cancel"
-      data-dialog-cancel=""
-      render={closeProps => (
-        <Button {...closeProps} variant="ghost">
-          Отмена
+      value={props.value}
+      data-agent-confirm={props.warning}
+      data-dialog-cancel={props.value === 'cancel' ? '' : undefined}
+      render={close => (
+        <Button {...close} variant={props.variant}>
+          {props.children}
         </Button>
       )}
     />
+  );
+}
+
+function ConfirmationBody(props: {
+  confirmation: PendingWorkspaceConfirmation;
+}) {
+  const copy = () => dialogCopy[props.confirmation.kind];
+  const description = () => {
+    const confirmation = props.confirmation;
+    switch (confirmation.kind) {
+      case 'am-projection':
+        return (
+          <>
+            Ваша частота{' '}
+            <strong>{formatHz(confirmation.exactFrequencyHz)}</strong> остаётся
+            без изменений. АМ-терапия будет работать с октавой вокруг ближайшей
+            поддерживаемой частоты{' '}
+            <strong>{formatHzShort(confirmation.projectedFrequencyHz)}</strong>.
+            Если терапия уже идёт, полоса сменится плавно.
+          </>
+        );
+      case 'delete-preset':
+        return (
+          <>
+            Пресет «{confirmation.presetName}» будет удалён. Вернуть его не
+            получится.
+          </>
+        );
+      default:
+        return dialogCopy[confirmation.kind].description;
+    }
+  };
+  return (
+    <>
+      <AlertDialogTitle class="text-(length:--text-lg) leading-[1.25] font-semibold tracking-[-0.015em]">
+        {copy().title}
+      </AlertDialogTitle>
+      <AlertDialogDescription class="text-muted-foreground [&_strong]:text-foreground [&_strong]:font-medium">
+        {description()}
+      </AlertDialogDescription>
+      <div class="fw-button-row mt-2 flex flex-wrap gap-2">
+        <DialogAction
+          value={copy().value ?? 'confirm'}
+          warning={copy().warning}
+          variant={copy().destructive ? 'destructive' : 'default'}
+        >
+          {copy().action}
+        </DialogAction>
+        <Show when={props.confirmation.kind === 'storage-conflict'}>
+          <DialogAction
+            value="overwrite-local"
+            warning="Перезаписывает настройки, сохранённые в другой вкладке"
+            variant="outline"
+          >
+            Оставить эти
+          </DialogAction>
+        </Show>
+        <DialogAction value="cancel" variant="ghost">
+          Отмена
+        </DialogAction>
+      </div>
+    </>
   );
 }

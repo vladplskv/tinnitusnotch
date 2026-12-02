@@ -1,24 +1,16 @@
+import { parseJson, recordOrEmpty } from './json';
 import type { WorkspaceDocumentCommitRequest } from './workspace-document-store';
+
+export function isWorkspaceRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
 
 export function readWorkspaceRevision(
   rawValue: string | null,
 ): number | null | undefined {
   if (rawValue === null) return null;
-  try {
-    const value = JSON.parse(rawValue) as unknown;
-    if (
-      typeof value === 'object' &&
-      value !== null &&
-      'revision' in value &&
-      Number.isInteger(value.revision) &&
-      (value.revision as number) >= 1
-    ) {
-      return value.revision as number;
-    }
-  } catch {
-    // A corrupt current value is a conflict, never an empty document.
-  }
-  return undefined;
+  const revision = recordOrEmpty(parseJson(rawValue)).revision;
+  return isWorkspaceRevision(revision) ? revision : undefined;
 }
 
 export function assertWorkspaceCommitRequest(

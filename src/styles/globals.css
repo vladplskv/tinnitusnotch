@@ -1,7 +1,7 @@
 @layer ui-sdk;
 
-@import 'tailwindcss';
-@import 'tw-animate-css';
+@import 'tailwindcss' source(none);
+@source '../**/*.tsx';
 
 @font-face {
   font-family: 'Doto';
@@ -21,102 +21,45 @@
 
 @custom-variant dark (&:is(.dark *));
 
-:root {
-  --radius: 0.65rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: var(--color-blue-600);
-  --primary-foreground: var(--color-blue-50);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  --accent: oklch(0.967 0.001 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.92 0.004 286.32);
-  --ring: var(--color-blue-400);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-primary: oklch(0.623 0.214 259.815);
-  --sidebar-primary-foreground: oklch(0.97 0.014 254.604);
-  --sidebar-accent: oklch(0.967 0.001 286.375);
-  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
-  --sidebar-border: oklch(0.92 0.004 286.32);
-  --sidebar-ring: oklch(0.623 0.214 259.815);
+@custom-variant phone {
+  @media (max-width: 40rem) {
+    @slot;
+  }
 }
 
-/* Shared UI kit tokens, mapped onto the workspace instrument palette
-   (defined in frequency-workspace.css). */
-:root {
-  --radius: 0.5rem;
-  --background: var(--face);
-  --foreground: var(--ink);
-  --card: var(--face);
-  --card-foreground: var(--ink);
-  --popover: var(--face);
-  --popover-foreground: var(--ink);
-  --primary: var(--ink);
-  --primary-foreground: var(--inverse);
-  --secondary: var(--face);
-  --secondary-foreground: var(--ink);
-  --muted: var(--well);
-  --muted-foreground: var(--mute);
-  --accent: var(--well);
-  --accent-foreground: var(--ink);
-  --destructive: var(--danger-fill);
-  --border: var(--line);
-  --input: var(--line);
-  --ring: var(--focus);
+@custom-variant narrow {
+  @media (max-width: 39.99rem) {
+    @slot;
+  }
+}
+
+@custom-variant desktop {
+  @media (min-width: 40.01rem) {
+    @slot;
+  }
+}
+
+@custom-variant compact {
+  @media (max-width: 62rem) {
+    @slot;
+  }
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
+  --color-background: var(--face);
+  --color-foreground: var(--ink);
+  --color-primary: var(--ink);
+  --color-primary-foreground: var(--inverse);
+  --color-muted: var(--well);
+  --color-muted-foreground: var(--mute);
+  --color-accent: var(--well);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--danger-fill);
   --color-destructive-foreground: var(--destructive-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --color-sidebar: var(--sidebar);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-ring: var(--sidebar-ring);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--focus);
+  --radius-md: calc(0.5rem - 2px);
 }
 
 @layer base {
@@ -128,7 +71,36 @@
   }
 }
 
-@utility container {
-  margin-inline: auto;
-  padding-inline: 2rem;
+@layer components {
+  [data-fw-button]:where(:not([data-fw-button='destructive'])) {
+    @apply focus-visible:ring-ring/50;
+  }
+
+  [data-fw-button] {
+    @apply focus-visible:border-ring aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive inline-flex shrink-0 items-center justify-center rounded-md text-sm font-medium whitespace-nowrap transition-all outline-none focus-visible:ring-[3px] disabled:pointer-events-none disabled:opacity-50 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4;
+  }
+
+  [data-fw-button='default'] {
+    @apply bg-primary text-primary-foreground hover:bg-primary/90 shadow-xs;
+  }
+
+  [data-fw-button='destructive'] {
+    @apply bg-destructive hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/60 text-white shadow-xs;
+  }
+
+  [data-fw-button='outline'] {
+    @apply bg-background hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input dark:hover:bg-input/50 border shadow-xs;
+  }
+
+  [data-fw-button='ghost'] {
+    @apply hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50;
+  }
+
+  [data-fw-button-size='default'] {
+    @apply h-9 gap-2 px-4 py-2 has-[>svg]:px-3;
+  }
+
+  [data-fw-button-size='sm'] {
+    @apply h-8 gap-1.5 px-3 has-[>svg]:px-2.5;
+  }
 }
